@@ -1,0 +1,318 @@
+/* Seasonal snowfall & frosted-glass corner styling for the Reviews page
+*/
+
+:root {
+  --reviews-page-pad: 24px;
+  --reviews-header-gap: 20px;
+
+  --reviews-snow-flake-primary-light: #68a6e0;
+  --reviews-snow-flake-primary-dark: #dceeff;
+  --reviews-snow-flake-secondary-light: #94c6f0;
+  --reviews-snow-flake-secondary-dark: #a2d2f8;
+  --reviews-snow-drift-fill-light: rgba(212, 232, 250, 0.88);
+  --reviews-snow-drift-fill-dark: rgba(232, 242, 252, 0.92);
+  --reviews-snow-drift-rim-light: rgba(132, 184, 230, 0.72);
+  --reviews-snow-drift-rim-dark: rgba(255, 255, 255, 0.96);
+  --reviews-snow-pill-bg-light: rgba(255, 255, 255, 0.92);
+  --reviews-snow-pill-bg-dark: rgba(28, 28, 30, 0.92);
+  --reviews-snow-pill-hover-bg-light: #ffffff;
+  --reviews-snow-pill-hover-bg-dark: #242428;
+  --reviews-snow-pill-border-light: #d9e2ec;
+  --reviews-snow-pill-border-dark: #38383d;
+  --reviews-snow-pill-hover-border-light: #b8c9d9;
+  --reviews-snow-pill-hover-border-dark: #526880;
+  --reviews-snow-pill-shadow-light: 0 2px 8px rgba(15, 23, 42, 0.08);
+  --reviews-snow-pill-shadow-dark: 0 2px 10px rgba(0, 0, 0, 0.36);
+
+  --reviews-snow-flake-primary: var(--reviews-snow-flake-primary-light);
+  --reviews-snow-flake-secondary: var(--reviews-snow-flake-secondary-light);
+  --reviews-snow-drift-fill: var(--reviews-snow-drift-fill-light);
+  --reviews-snow-drift-rim: var(--reviews-snow-drift-rim-light);
+  --reviews-snow-pill-bg: var(--reviews-snow-pill-bg-light);
+  --reviews-snow-pill-hover-bg: var(--reviews-snow-pill-hover-bg-light);
+  --reviews-snow-pill-border: var(--reviews-snow-pill-border-light);
+  --reviews-snow-pill-hover-border: var(--reviews-snow-pill-hover-border-light);
+  --reviews-snow-pill-shadow: var(--reviews-snow-pill-shadow-light);
+}
+
+.reviews-snow-layer[hidden],
+.reviews-snow-drift[hidden],
+.reviews-frost-overlay[hidden],
+.reviews-snow-toggle[hidden] {
+  display: none;
+}
+
+.reviews-page.has-reviews-snow .reviews-header {
+  position: relative;
+}
+
+.reviews-page.has-reviews-snow .reviews-header-start,
+.reviews-page.has-reviews-snow .reviews-header-actions {
+  position: relative;
+  z-index: 1;
+}
+
+.reviews-page.has-reviews-snow .reviews-header-actions {
+  margin-top: 46px;
+}
+
+.reviews-page.has-reviews-snow .reviews-snow-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+}
+
+.reviews-page.has-reviews-snow .reviews-workspace {
+  position: relative;
+}
+
+.reviews-page.has-reviews-snow .reviews-list-panel,
+.reviews-page.has-reviews-snow .reviews-detail-panel {
+  position: relative;
+  z-index: 1;
+}
+
+.reviews-snow-layer {
+  position: absolute;
+  top: calc(-1 * var(--reviews-page-pad));
+  right: calc(-1 * var(--reviews-page-pad));
+  bottom: calc(-1 * var(--reviews-header-gap));
+  left: calc(-1 * var(--reviews-page-pad));
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
+}
+
+.reviews-snow-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.reviews-snow-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--reviews-snow-pill-border);
+  border-radius: 999px;
+  background: var(--reviews-snow-pill-bg);
+  box-shadow: var(--reviews-snow-pill-shadow);
+  color: var(--reviews-muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.reviews-snow-toggle.is-snow-on {
+  color: var(--reviews-text);
+}
+
+.reviews-snow-toggle:hover {
+  background: var(--reviews-snow-pill-hover-bg);
+  border-color: var(--reviews-snow-pill-hover-border);
+  color: var(--reviews-text);
+}
+
+.reviews-snow-toggle:focus-visible {
+  outline: 3px solid rgba(0, 102, 153, 0.35);
+  outline-offset: 2px;
+}
+
+.reviews-snow-toggle-icon {
+  flex: 0 0 auto;
+}
+
+.reviews-snow-toggle.is-snow-on .reviews-snow-icon-flake {
+  display: none;
+}
+
+.reviews-snow-toggle:not(.is-snow-on) .reviews-snow-icon-close {
+  display: none;
+}
+
+.reviews-snow-drift {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  height: 18px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.reviews-snow-drift-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.reviews-frost-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.reviews-frost-canvas {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+}
+
+.reviews-frost-canvas--tr {
+  top: 0;
+  right: 0;
+  width: 176px;
+  height: 108px;
+}
+
+.reviews-frost-canvas--bl {
+  bottom: 0;
+  left: 0;
+  width: 136px;
+  height: 84px;
+}
+
+@keyframes reviews-snow-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes reviews-frost-in-tr {
+  from {
+    opacity: 0;
+    clip-path: circle(0% at 100% 0%);
+  }
+  to {
+    opacity: 1;
+    clip-path: circle(145% at 100% 0%);
+  }
+}
+
+@keyframes reviews-frost-in-bl {
+  from {
+    opacity: 0;
+    clip-path: circle(0% at 0% 100%);
+  }
+  to {
+    opacity: 1;
+    clip-path: circle(145% at 0% 100%);
+  }
+}
+
+@keyframes reviews-frost-breath {
+  0%,
+  100% {
+    opacity: 0.84;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .reviews-snow-layer:not([hidden]),
+  .reviews-snow-drift:not([hidden]) {
+    animation: reviews-snow-fade-in 0.25s ease-out;
+  }
+
+  .reviews-frost-overlay:not([hidden]) .reviews-frost-canvas--tr {
+    animation:
+      reviews-frost-in-tr 1.8s cubic-bezier(0.22, 1, 0.36, 1) both,
+      reviews-frost-breath 11s ease-in-out 1.8s infinite;
+  }
+
+  .reviews-frost-overlay:not([hidden]) .reviews-frost-canvas--bl {
+    animation:
+      reviews-frost-in-bl 2s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both,
+      reviews-frost-breath 11s ease-in-out 5.5s infinite;
+  }
+}
+
+@media (pointer: coarse) {
+  .reviews-snow-toggle {
+    min-block-size: 38px;
+    padding: 0 14px;
+  }
+}
+
+@media (max-width: 899px) {
+  .reviews-page.has-reviews-snow {
+    --reviews-page-pad: 16px;
+  }
+
+  .reviews-page.has-reviews-snow .reviews-header-actions {
+    margin-top: 0;
+  }
+
+  .reviews-page.has-reviews-snow .reviews-snow-toggle {
+    top: 2px;
+    right: 0;
+  }
+
+  .reviews-frost-canvas--tr {
+    width: 112px;
+    height: 72px;
+  }
+
+  .reviews-frost-canvas--bl {
+    width: 88px;
+    height: 56px;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --reviews-snow-flake-primary: var(--reviews-snow-flake-primary-dark);
+    --reviews-snow-flake-secondary: var(--reviews-snow-flake-secondary-dark);
+    --reviews-snow-drift-fill: var(--reviews-snow-drift-fill-dark);
+    --reviews-snow-drift-rim: var(--reviews-snow-drift-rim-dark);
+    --reviews-snow-pill-bg: var(--reviews-snow-pill-bg-dark);
+    --reviews-snow-pill-hover-bg: var(--reviews-snow-pill-hover-bg-dark);
+    --reviews-snow-pill-border: var(--reviews-snow-pill-border-dark);
+    --reviews-snow-pill-hover-border: var(--reviews-snow-pill-hover-border-dark);
+    --reviews-snow-pill-shadow: var(--reviews-snow-pill-shadow-dark);
+  }
+
+  .reviews-snow-toggle:focus-visible {
+    outline: 3px solid #5cb8e6;
+    outline-offset: 2px;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --reviews-snow-flake-primary: light-dark(var(--reviews-snow-flake-primary-light), var(--reviews-snow-flake-primary-dark));
+    --reviews-snow-flake-secondary: light-dark(var(--reviews-snow-flake-secondary-light), var(--reviews-snow-flake-secondary-dark));
+    --reviews-snow-drift-fill: light-dark(var(--reviews-snow-drift-fill-light), var(--reviews-snow-drift-fill-dark));
+    --reviews-snow-drift-rim: light-dark(var(--reviews-snow-drift-rim-light), var(--reviews-snow-drift-rim-dark));
+    --reviews-snow-pill-bg: light-dark(var(--reviews-snow-pill-bg-light), var(--reviews-snow-pill-bg-dark));
+    --reviews-snow-pill-hover-bg: light-dark(var(--reviews-snow-pill-hover-bg-light), var(--reviews-snow-pill-hover-bg-dark));
+    --reviews-snow-pill-border: light-dark(var(--reviews-snow-pill-border-light), var(--reviews-snow-pill-border-dark));
+    --reviews-snow-pill-hover-border: light-dark(var(--reviews-snow-pill-hover-border-light), var(--reviews-snow-pill-hover-border-dark));
+  }
+}
+
+@media (forced-colors: active) {
+  .reviews-snow-layer,
+  .reviews-snow-drift,
+  .reviews-frost-overlay {
+    display: none;
+  }
+
+  .reviews-snow-toggle:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

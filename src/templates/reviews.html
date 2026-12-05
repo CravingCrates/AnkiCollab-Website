@@ -6,6 +6,7 @@
     <link href="/static/css/commit_styling.css" rel="stylesheet" />
     <link href="/static/css/commit_page.css" rel="stylesheet" />
     <link href="/static/css/reviews.css" rel="stylesheet" />
+    <link href="/static/css/reviews_snow.css" rel="stylesheet" />
   </head>
   {% include "layout_header.html" %}
         <!-- End Top layout-->
@@ -13,11 +14,23 @@
         <!-- row -->
         <div class="reviews-page" id="reviewsPage">
           <header class="reviews-header">
+            <div class="reviews-snow-layer" id="reviewsSnowLayer" aria-hidden="true" hidden>
+              <canvas class="reviews-snow-canvas" id="reviewsSnowCanvas"></canvas>
+            </div>
             <div class="reviews-header-start">
               <h1 class="reviews-title">Reviews <span class="reviews-count" id="reviewsCount">{{ commits | length }}</span></h1>
               <div class="reviews-deck-control" id="deckFilterOptions" role="group" aria-label="Filter reviews by deck"></div>
               <input class="reviews-deck-search" id="deckFilterSearch" type="search" placeholder="Search decks" autocomplete="off" aria-label="Search decks">
             </div>
+            <button type="button" class="reviews-snow-toggle" id="reviewsSnowToggle" hidden>
+              <svg class="reviews-snow-toggle-icon reviews-snow-icon-flake" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+                <path d="M8 1.5v13M2.37 4.75l11.26 6.5M13.63 4.75l-11.26 6.5M6.25 3.1 8 4.6l1.75-1.5M6.25 12.9 8 11.4l1.75 1.5M2.9 7.2 4.9 6.2 4.6 4.05M13.1 8.8l-2 1 .3 2.15M11.4 4.05l-.3 2.15 2 1M4.6 11.95l.3-2.15-2-1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span class="reviews-snow-toggle-label" id="reviewsSnowToggleLabel">Hide snow</span>
+              <svg class="reviews-snow-toggle-icon reviews-snow-icon-close" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                <path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
             <div class="reviews-header-actions">
               <button type="button" class="mathjax-toggle-btn mathjax-toggle-btn-light" aria-pressed="false" title="Toggle MathJax rendering" hidden>
                 <i class="fa-solid fa-square-root-variable" aria-hidden="true"></i>
@@ -43,6 +56,13 @@
           </header>
 
           <div class="reviews-workspace">
+            <div class="reviews-snow-drift" id="reviewsSnowDrift" aria-hidden="true" hidden>
+              <canvas class="reviews-snow-drift-canvas" id="reviewsSnowDriftCanvas"></canvas>
+            </div>
+            <div class="reviews-frost-overlay" id="reviewsFrostOverlay" aria-hidden="true" hidden>
+              <canvas class="reviews-frost-canvas reviews-frost-canvas--tr" id="reviewsFrostTR"></canvas>
+              <canvas class="reviews-frost-canvas reviews-frost-canvas--bl" id="reviewsFrostBL"></canvas>
+            </div>
             <section class="reviews-list-panel" aria-label="Reviews list">
               <div class="reviews-list" id="reviewsList" role="listbox" aria-label="Pending reviews">
                 {% for commit in commits %}
@@ -105,5 +125,6 @@
         <script src="/static/js/mathjax_engine.js"></script>
         <script src="/static/js/shared_ui.js"></script>
         <script src="/static/js/reviews.js"></script>
+        <script src="/static/js/reviews_snow.js"></script>
   </body>
 </html>
