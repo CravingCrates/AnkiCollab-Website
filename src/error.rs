@@ -72,6 +72,7 @@ fn is_expected_client_error(message: &str) -> bool {
         || lower.contains("ambiguous fields")
         || lower.contains("first field of a note cannot be empty")
         || lower.contains("account has been deleted")
+        || lower.contains("no notes affected by this commit")
 }
 
 impl Reporter {
@@ -747,7 +748,7 @@ pub async fn pretty_error_middleware(
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_path, AuthError};
+    use super::{is_expected_client_error, sanitize_path, AuthError};
 
     #[test]
     fn authentication_errors_use_safe_public_messages() {
@@ -773,5 +774,10 @@ mod tests {
             sanitize_path("/Contributions/secret-deck-key"),
             "/Contributions/{hash}"
         );
+    }
+
+    #[test]
+    fn no_notes_affected_is_an_expected_client_error() {
+        assert!(is_expected_client_error("No notes affected by this commit"));
     }
 }

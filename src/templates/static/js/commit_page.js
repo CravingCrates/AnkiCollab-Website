@@ -259,12 +259,16 @@ $(document).ready(function() {
             return;
         }
 
+        var END_BANNER_MIN_NOTES = 100;
+
         var commitId = $notesContainer.data('commit-id');
         var $loadMoreContainer = $('#load-more-container');
         var $loadMoreBtn = $('#load-more-btn');
         var $loadMoreStatus = $('#load-more-status');
         var $loadedCount = $('#notes-loaded-count');
         var $totalCount = $('#notes-total-count');
+        var $endBanner = $('#commit-end-banner');
+        var $endTopBtn = $('#commit-end-top-btn');
 
         var paginationState = {
             commitId: commitId,
@@ -275,6 +279,19 @@ $(document).ready(function() {
 
         updateControls();
         syncProgressiveDisclosure(paginationState.total);
+
+        if ($endTopBtn.length) {
+            $endTopBtn.on('click', function() {
+                var prefersReduced = typeof window.matchMedia === 'function'
+                    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (typeof window.scrollTo === 'function') {
+                    window.scrollTo({
+                        top: 0,
+                        behavior: prefersReduced ? 'auto' : 'smooth',
+                    });
+                }
+            });
+        }
 
         $(document).off('note:resolved.commitPagination');
         $(document).on('note:resolved.commitPagination', function(_event, detail) {
@@ -445,10 +462,20 @@ $(document).ready(function() {
         }
 
         function updateControls() {
-            if (paginationState.nextOffset === null) {
+            var hasMore = paginationState.nextOffset !== null;
+            if (!hasMore) {
                 $loadMoreContainer.addClass('hidden');
             } else {
                 $loadMoreContainer.removeClass('hidden');
+            }
+
+            if ($endBanner.length) {
+                var showEndBanner = !hasMore
+                    && paginationState.total > END_BANNER_MIN_NOTES
+                    && paginationState.loaded > 0;
+                $endBanner
+                    .toggleClass('hidden', !showEndBanner)
+                    .prop('hidden', !showEndBanner);
             }
         }
     }

@@ -241,7 +241,7 @@ pub async fn post_pair_approve(
         .await?;
 
     if changed == 0 {
-        tracing::warn!(%ip, user_id = user.id(), "unresolved pairing code");
+        tracing::debug!(%ip, user_id = user.id(), "unresolved pairing code");
         if db_state.pairing_attempts.record_failure(ip) {
             sentry::capture_message(
                 &format!(

@@ -1556,6 +1556,145 @@ body:has(.commit-review-page),
     to { transform: rotate(360deg); }
 }
 
+/* --- Large Commit End-of-List Gadget --- */
+.commit-review-page .commit-end-banner {
+    --ac-px-ink: #1e293b;
+    --ac-px-star: #0284c7;
+    --ac-px-star-hi: #38bdf8;
+    --ac-px-star-dk: #0369a1;
+    --ac-px-card: #ffffff;
+    --ac-px-card-sh: #cbd5e1;
+    --ac-px-card-ln: #94a3b8;
+    --ac-px-ok: #15803d;
+    --ac-px-owl-dk: #6b4423;
+    --ac-px-owl: #9c6b43;
+    --ac-px-owl-lt: #c4956a;
+    --ac-px-belly: #fdf3dc;
+    --ac-px-gold: #f59e0b;
+    --ac-px-blush: #f472b6;
+    --ac-px-scarf: #006699;
+    --ac-px-scarf-hi: #38bdf8;
+    --ac-px-mug: #d9534f;
+    --ac-px-mug-hi: #f28b7d;
+    --ac-px-steam: #94a3b8;
+    --ac-px-ground: #cbd5e1;
+
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+    margin: 24px 0 32px;
+    padding: 20px 16px;
+    background: transparent;
+    background-image: none;
+    border: 0;
+    border-radius: 0;
+}
+
+.commit-review-page .commit-end-mascot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 0;
+    background: transparent;
+    border: 0;
+}
+
+.commit-review-page .commit-end-art {
+    display: block;
+    width: 184px;
+    max-width: 100%;
+    height: auto;
+    aspect-ratio: 46 / 28;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+}
+
+.commit-review-page .commit-end-art .px-c-ink { fill: var(--ac-px-ink, #1e293b); }
+.commit-review-page .commit-end-art .px-c-star { fill: var(--ac-px-star, #0284c7); }
+.commit-review-page .commit-end-art .px-c-star-hi { fill: var(--ac-px-star-hi, #38bdf8); }
+.commit-review-page .commit-end-art .px-c-star-dk { fill: var(--ac-px-star-dk, #0369a1); }
+.commit-review-page .commit-end-art .px-c-card { fill: var(--ac-px-card, #ffffff); }
+.commit-review-page .commit-end-art .px-c-card-sh { fill: var(--ac-px-card-sh, #cbd5e1); }
+.commit-review-page .commit-end-art .px-c-card-ln { fill: var(--ac-px-card-ln, #94a3b8); }
+.commit-review-page .commit-end-art .px-c-ok { fill: var(--ac-px-ok, #15803d); }
+.commit-review-page .commit-end-art .px-c-owl-dk { fill: var(--ac-px-owl-dk, #6b4423); }
+.commit-review-page .commit-end-art .px-c-owl { fill: var(--ac-px-owl, #9c6b43); }
+.commit-review-page .commit-end-art .px-c-owl-lt { fill: var(--ac-px-owl-lt, #c4956a); }
+.commit-review-page .commit-end-art .px-c-belly { fill: var(--ac-px-belly, #fdf3dc); }
+.commit-review-page .commit-end-art .px-c-white { fill: #ffffff; }
+.commit-review-page .commit-end-art .px-c-gold { fill: var(--ac-px-gold, #f59e0b); }
+.commit-review-page .commit-end-art .px-c-blush { fill: var(--ac-px-blush, #f472b6); }
+.commit-review-page .commit-end-art .px-c-scarf { fill: var(--ac-px-scarf, #006699); }
+.commit-review-page .commit-end-art .px-c-scarf-hi { fill: var(--ac-px-scarf-hi, #38bdf8); }
+.commit-review-page .commit-end-art .px-c-mug { fill: var(--ac-px-mug, #d9534f); }
+.commit-review-page .commit-end-art .px-c-mug-hi { fill: var(--ac-px-mug-hi, #f28b7d); }
+.commit-review-page .commit-end-art .px-c-steam { fill: var(--ac-px-steam, #94a3b8); }
+.commit-review-page .commit-end-art .px-c-ground { fill: var(--ac-px-ground, #cbd5e1); }
+
+.commit-review-page .commit-end-title {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ac-ink-secondary);
+    letter-spacing: -0.01em;
+}
+
+.commit-review-page .commit-end-actions {
+    margin-top: 4px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .commit-review-page .commit-end-art .px-owl,
+    .commit-review-page .commit-end-art .px-star,
+    .commit-review-page .commit-end-art .px-sparkles,
+    .commit-review-page .commit-end-art .px-steam {
+        transition: transform 0.18s ease;
+    }
+
+    .commit-review-page .commit-end-mascot:hover .px-owl {
+        animation: ac-owl-hop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .commit-review-page .commit-end-mascot:hover .px-star {
+        animation: ac-star-pop 0.6s ease-out forwards;
+    }
+
+    .commit-review-page .commit-end-mascot:hover .px-sparkles {
+        animation: ac-sparkle-twinkle 0.65s ease-out 1;
+    }
+
+    .commit-review-page .commit-end-mascot:hover .px-steam {
+        animation: ac-steam-puff 0.65s ease-out 1;
+    }
+}
+
+@keyframes ac-owl-hop {
+    0% { transform: translateY(0); }
+    40% { transform: translateY(-2.5px); }
+    75% { transform: translateY(0); }
+    100% { transform: translateY(-1px); }
+}
+
+@keyframes ac-star-pop {
+    0% { transform: translateY(0); }
+    45% { transform: translateY(-1.5px); }
+    100% { transform: translateY(-0.5px); }
+}
+
+@keyframes ac-sparkle-twinkle {
+    0%, 100% { opacity: 1; }
+    35% { opacity: 0.25; }
+    70% { opacity: 1; }
+}
+
+@keyframes ac-steam-puff {
+    0% { transform: translateY(0); opacity: 1; }
+    55% { transform: translateY(-1.5px); opacity: 0.35; }
+    100% { transform: translateY(0); opacity: 1; }
+}
+
 body:has(.commit-review-page) .edit-all-fields-panel .edit-panel-hint {
     color: #64748b;
 }
@@ -1935,6 +2074,29 @@ body:has(.commit-review-page) .edit-all-fields-panel .edit-panel-hint {
 
     body:has(.commit-review-page) .edit-all-fields-panel .edit-panel-status .text-muted {
         color: #94a3b8 !important;
+    }
+
+    .commit-review-page .commit-end-banner {
+        --ac-px-ink: #090d16;
+        --ac-px-star: #38bdf8;
+        --ac-px-star-hi: #bae6fd;
+        --ac-px-star-dk: #0284c7;
+        --ac-px-card: #e2e8f0;
+        --ac-px-card-sh: #64748b;
+        --ac-px-card-ln: #475569;
+        --ac-px-ok: #4ade80;
+        --ac-px-owl-dk: #7c4f2b;
+        --ac-px-owl: #b37d50;
+        --ac-px-owl-lt: #d9ab82;
+        --ac-px-belly: #fef3c7;
+        --ac-px-gold: #fbbf24;
+        --ac-px-blush: #f472b6;
+        --ac-px-scarf: #0284c7;
+        --ac-px-scarf-hi: #7dd3fc;
+        --ac-px-mug: #ef6459;
+        --ac-px-mug-hi: #fca5a5;
+        --ac-px-steam: #cbd5e1;
+        --ac-px-ground: #38383d;
     }
 }
 

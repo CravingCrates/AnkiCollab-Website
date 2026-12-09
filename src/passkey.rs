@@ -129,7 +129,7 @@ impl IntoResponse for PasskeyHttpError {
 }
 
 fn registration_failed(e: &PasskeyError) -> Error {
-    tracing::warn!(error = %e, "passkey registration ceremony failed");
+    tracing::debug!(error = %e, "passkey registration ceremony failed");
     Error::BadRequest(REGISTRATION_FAILED.to_string())
 }
 
@@ -152,7 +152,7 @@ async fn require_password(
     match auth.verify_password(user_id, password).await {
         Ok(()) => Ok(()),
         Err(AuthError::InvalidCredentials) => {
-            tracing::warn!(user_id, "passkey change refused: wrong password");
+            tracing::debug!(user_id, "passkey change refused: wrong password");
             Err(Error::Unauthorized.into())
         }
         Err(other) => Err(other.into()),
@@ -902,7 +902,7 @@ pub async fn post_register_start(
         Some(password) => require_password(&auth, user.id(), password).await?,
         None if session.is_within(STEP_UP_WINDOW) => {}
         None => {
-            tracing::warn!(
+            tracing::debug!(
                 user_id = user.id(),
                 "passkey registration refused: session is too old to skip the password"
             );
