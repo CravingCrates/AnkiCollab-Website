@@ -23,6 +23,30 @@ window.FieldEditPanel = (function() {
         resetCss: true,
         changeActiveDropdownIcon: true,
         autogrow: true,
+        // Preserve textless addon/media elements matching cleanser.rs allowed tags/attributes
+        // (excludes [style] so empty styled spans left after deleting text do not block clearing)
+        tagsToKeep: [
+            'hr',
+            'img',
+            'embed',
+            'iframe',
+            'input',
+            'svg',
+            'audio',
+            'video',
+            'canvas',
+            'table',
+            '[class]',
+            '[id]',
+            '[data-src]',
+            '[data-sc-content]',
+            '[data-sc-class]',
+            '[data-sc-code]',
+            '[data-sc-source]',
+            '[onclick]',
+            '[title]',
+            '[lang]',
+        ],
         btnsDef: {
             customImage: {
                 fn() {
@@ -423,11 +447,11 @@ window.FieldEditPanel = (function() {
         } else {
             fields.forEach((field) => {
                 
-                const hasChange = field.suggestion_content !== null;
+                const hasChange = field.suggestion_content !== null && field.suggestion_content !== undefined;
                 const isEmpty = !field.reviewed_content && !field.suggestion_content;
                 
                 // Determine the content to show in the editor
-                const editorContent = field.suggestion_content !== null 
+                const editorContent = hasChange 
                     ? field.suggestion_content 
                     : field.reviewed_content;
                 
@@ -461,6 +485,7 @@ window.FieldEditPanel = (function() {
                              data-position="${field.position}"
                              data-original-content="${escapeAttr(field.reviewed_content || '')}"
                              data-suggestion-content="${escapeAttr(field.suggestion_content || '')}"
+                             data-has-suggestion="${String(hasChange)}"
                              data-editor-content="${escapeAttr(editorContent || '')}"
                              data-inherited="${String(field.inherited)}">${initialContent}</div>
                         <div class="mathjax-editor-preview" data-position="${field.position}" hidden>
@@ -579,14 +604,8 @@ window.FieldEditPanel = (function() {
      * Content is set via .html() BEFORE initializing Trumbowyg.
      */
     async function setupFieldEditor($editor, noteId) {
-        // jQuery converts data-editor-content to camelCase: editorContent
-        // jQuery might parse data attributes as JSON/number, so ensure it's a string
-        let editorContent = $editor.data('editorContent');
-        if (editorContent == null) {
-            editorContent = $editor.attr('data-editor-content') || '';
-        }
-        // Ensure it's always a string (jQuery may return numbers, objects, etc.)
-        editorContent = String(editorContent);
+        // Read raw attribute strings so jQuery .data() never coerces numbers/JSON
+        const editorContent = String($editor.attr('data-editor-content') || '');
         
         const unescapedContent = HtmlDiffUtils.unescapeHtml(editorContent);
         
@@ -595,10 +614,10 @@ window.FieldEditPanel = (function() {
         
         $editor.html(preparedContent);
         
-        // Get original baseline for paragraph cleanup
-        const originalAttr = $editor.data('originalContent') || $editor.attr('data-original-content');
+        // Get baseline for paragraph cleanup; preserve block wrappers already present in the editor content
+        const originalAttr = $editor.attr('data-original-content') || '';
         let baseline = unescapedContent;
-        if (originalAttr) {
+        if (!/<(p|div)[\s>]/i.test(unescapedContent) && originalAttr) {
             try {
                 baseline = HtmlDiffUtils.unescapeHtml(String(originalAttr));
             } catch (error) {
@@ -652,6 +671,23 @@ window.FieldEditPanel = (function() {
     }
 
     /**
+     * Reads, paragraph-normalizes, and cleans the current HTML from a field editor.
+     */
+    function getNormalizedEditorContent($editor, cleanupBaseline) {
+        const position = parseInt($editor.data('position'), 10);
+        let currentContent;
+        try {
+            currentContent = $editor.trumbowyg('html') || '';
+        } catch (e) {
+            console.error('Failed to get trumbowyg html for position ' + position + ':', e);
+            currentContent = $editor.html() || '';
+        }
+
+        currentContent = stripParagraphTags(currentContent, cleanupBaseline);
+        return cleanHtmlForSave(currentContent);
+    }
+
+    /**
      * Attaches Trumbowyg to a field element.
      */
     function attachTrumbowyg($editor) {
@@ -660,6 +696,8 @@ window.FieldEditPanel = (function() {
                 $editor.trumbowyg(TRUMBOWYG_OPTIONS).on('tbwinit', () => {
                     installEnterKeyHandler($editor);
                     installParagraphCleanup($editor);
+                    const cleanupBaseline = $editor.data('paragraph-cleanup-baseline') || '';
+                    $editor.data('initial-normalized-content', getNormalizedEditorContent($editor, cleanupBaseline));
                     // Accessibility: add ARIA attributes to contenteditable area
                     var fieldName = $editor.attr('data-field-name') || $editor.attr('id') || 'Field';
                     $editor.closest('.trumbowyg-box').find('.trumbowyg-editor')
@@ -879,7 +917,12 @@ window.FieldEditPanel = (function() {
         let sawParagraphLikeWrapper = false;
 
         Array.from(container.childNodes).forEach(node => {
-            if (node.nodeType === ELEMENT_NODE && (node.tagName === 'P' || node.tagName === 'DIV')) {
+            const isBareParagraphOrDiv =
+                node.nodeType === ELEMENT_NODE &&
+                (node.tagName === 'P' || node.tagName === 'DIV') &&
+                (!node.attributes || node.attributes.length === 0);
+
+            if (isBareParagraphOrDiv) {
                 sawParagraphLikeWrapper = true;
                 const inner = node.innerHTML.trim();
                 if (inner) {
@@ -923,37 +966,24 @@ window.FieldEditPanel = (function() {
             const $editor = $(this);
             const position = parseInt($editor.data('position'), 10);
             
-            // Safely get data attributes as strings (jQuery may parse them)
-            let originalContent = $editor.data('originalContent');
-            if (originalContent == null) {
-                originalContent = $editor.attr('data-original-content') || '';
-            }
-            originalContent = String(originalContent);
-            
-            let suggestionContent = $editor.data('suggestionContent');
-            if (suggestionContent == null) {
-                suggestionContent = $editor.attr('data-suggestion-content') || '';
-            }
-            suggestionContent = String(suggestionContent);
+            // Read raw attribute strings so jQuery .data() never coerces numbers/JSON
+            const originalContent = String($editor.attr('data-original-content') || '');
+            const suggestionContent = String($editor.attr('data-suggestion-content') || '');
             
             let cleanupBaseline = $editor.data('paragraph-cleanup-baseline');
             cleanupBaseline = cleanupBaseline == null ? '' : String(cleanupBaseline);
             
-            let currentContent;
-            try {
-                currentContent = $editor.trumbowyg('html') || '';
-            } catch (e) {
-                console.error('Failed to get trumbowyg html for position ' + position + ':', e);
-                currentContent = $editor.html() || '';
+            const currentContent = getNormalizedEditorContent($editor, cleanupBaseline);
+
+            // Guard against submitting untouched fields if Trumbowyg/DOM normalization altered markup
+            const initialNormalized = $editor.data('initial-normalized-content');
+            if (initialNormalized !== undefined && currentContent === initialNormalized) {
+                return;
             }
             
-            currentContent = stripParagraphTags(currentContent, cleanupBaseline);
-            
-            // Clean HTML for save (restore image filenames, remove placeholders, etc.)
-            currentContent = cleanHtmlForSave(currentContent);
-            
             // Determine what the "comparison baseline" should be - what's already in this commit's suggestion
-            const comparisonBaseline = suggestionContent || originalContent;
+            const hasSuggestion = $editor.attr('data-has-suggestion') === 'true';
+            const comparisonBaseline = hasSuggestion ? suggestionContent : originalContent;
             
             // Normalize comparison baseline the same way we normalize current content
             const normalizedBaseline = cleanHtmlForSave(HtmlDiffUtils.unescapeHtml(comparisonBaseline));
