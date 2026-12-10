@@ -1559,24 +1559,31 @@ body:has(.commit-review-page),
 /* --- Large Commit End-of-List Gadget --- */
 .commit-review-page .commit-end-banner {
     --ac-px-ink: #1e293b;
+    --ac-px-rac-dk: #334155;
+    --ac-px-rac-mid: #64748b;
+    --ac-px-rac: #94a3b8;
+    --ac-px-rac-lt: #e2e8f0;
+    --ac-px-white: #ffffff;
+    --ac-px-pupil: #0f172a;
+    --ac-px-blush: #f472b6;
+    --ac-px-scarf: #006699;
+    --ac-px-scarf-hi: #38bdf8;
     --ac-px-star: #0284c7;
-    --ac-px-star-hi: #38bdf8;
+    --ac-px-star-hi: #7dd3fc;
     --ac-px-star-dk: #0369a1;
     --ac-px-card: #ffffff;
     --ac-px-card-sh: #cbd5e1;
     --ac-px-card-ln: #94a3b8;
     --ac-px-ok: #15803d;
-    --ac-px-owl-dk: #6b4423;
-    --ac-px-owl: #9c6b43;
-    --ac-px-owl-lt: #c4956a;
-    --ac-px-belly: #fdf3dc;
-    --ac-px-gold: #f59e0b;
-    --ac-px-blush: #f472b6;
-    --ac-px-scarf: #006699;
-    --ac-px-scarf-hi: #38bdf8;
+    --ac-px-leaf: #22c55e;
     --ac-px-mug: #d9534f;
     --ac-px-mug-hi: #f28b7d;
+    --ac-px-gold: #f59e0b;
+    --ac-px-lemon: #fde047;
+    --ac-px-sun-hi: #fbbf24;
+    --ac-px-firefly: rgba(163, 230, 53, 0.55);
     --ac-px-steam: #94a3b8;
+    --ac-px-glass: #bae6fd;
     --ac-px-ground: #cbd5e1;
 
     display: flex;
@@ -1603,35 +1610,49 @@ body:has(.commit-review-page),
 
 .commit-review-page .commit-end-art {
     display: block;
-    width: 184px;
+    width: 224px;
     max-width: 100%;
     height: auto;
-    aspect-ratio: 46 / 28;
+    aspect-ratio: 56 / 32;
     image-rendering: pixelated;
     image-rendering: crisp-edges;
 }
 
 .commit-review-page .commit-end-art .px-c-ink { fill: var(--ac-px-ink, #1e293b); }
+.commit-review-page .commit-end-art .px-c-rac-dk { fill: var(--ac-px-rac-dk, #334155); }
+.commit-review-page .commit-end-art .px-c-rac-mid { fill: var(--ac-px-rac-mid, #64748b); }
+.commit-review-page .commit-end-art .px-c-rac { fill: var(--ac-px-rac, #94a3b8); }
+.commit-review-page .commit-end-art .px-c-rac-lt { fill: var(--ac-px-rac-lt, #e2e8f0); }
+.commit-review-page .commit-end-art .px-c-white { fill: var(--ac-px-white, #ffffff); }
+.commit-review-page .commit-end-art .px-c-pupil { fill: var(--ac-px-pupil, #0f172a); }
+.commit-review-page .commit-end-art .px-c-blush { fill: var(--ac-px-blush, #f472b6); }
+.commit-review-page .commit-end-art .px-c-scarf { fill: var(--ac-px-scarf, #006699); }
+.commit-review-page .commit-end-art .px-c-scarf-hi { fill: var(--ac-px-scarf-hi, #38bdf8); }
 .commit-review-page .commit-end-art .px-c-star { fill: var(--ac-px-star, #0284c7); }
-.commit-review-page .commit-end-art .px-c-star-hi { fill: var(--ac-px-star-hi, #38bdf8); }
+.commit-review-page .commit-end-art .px-c-star-hi { fill: var(--ac-px-star-hi, #7dd3fc); }
 .commit-review-page .commit-end-art .px-c-star-dk { fill: var(--ac-px-star-dk, #0369a1); }
 .commit-review-page .commit-end-art .px-c-card { fill: var(--ac-px-card, #ffffff); }
 .commit-review-page .commit-end-art .px-c-card-sh { fill: var(--ac-px-card-sh, #cbd5e1); }
 .commit-review-page .commit-end-art .px-c-card-ln { fill: var(--ac-px-card-ln, #94a3b8); }
 .commit-review-page .commit-end-art .px-c-ok { fill: var(--ac-px-ok, #15803d); }
-.commit-review-page .commit-end-art .px-c-owl-dk { fill: var(--ac-px-owl-dk, #6b4423); }
-.commit-review-page .commit-end-art .px-c-owl { fill: var(--ac-px-owl, #9c6b43); }
-.commit-review-page .commit-end-art .px-c-owl-lt { fill: var(--ac-px-owl-lt, #c4956a); }
-.commit-review-page .commit-end-art .px-c-belly { fill: var(--ac-px-belly, #fdf3dc); }
-.commit-review-page .commit-end-art .px-c-white { fill: #ffffff; }
-.commit-review-page .commit-end-art .px-c-gold { fill: var(--ac-px-gold, #f59e0b); }
-.commit-review-page .commit-end-art .px-c-blush { fill: var(--ac-px-blush, #f472b6); }
-.commit-review-page .commit-end-art .px-c-scarf { fill: var(--ac-px-scarf, #006699); }
-.commit-review-page .commit-end-art .px-c-scarf-hi { fill: var(--ac-px-scarf-hi, #38bdf8); }
+.commit-review-page .commit-end-art .px-c-leaf { fill: var(--ac-px-leaf, #22c55e); }
 .commit-review-page .commit-end-art .px-c-mug { fill: var(--ac-px-mug, #d9534f); }
 .commit-review-page .commit-end-art .px-c-mug-hi { fill: var(--ac-px-mug-hi, #f28b7d); }
+.commit-review-page .commit-end-art .px-c-gold { fill: var(--ac-px-gold, #f59e0b); }
+.commit-review-page .commit-end-art .px-c-lemon { fill: var(--ac-px-lemon, #fde047); }
+.commit-review-page .commit-end-art .px-c-sun-hi { fill: var(--ac-px-sun-hi, #fbbf24); }
+.commit-review-page .commit-end-art .px-c-firefly { fill: var(--ac-px-firefly, rgba(163, 230, 53, 0.55)); }
 .commit-review-page .commit-end-art .px-c-steam { fill: var(--ac-px-steam, #94a3b8); }
+.commit-review-page .commit-end-art .px-c-glass { fill: var(--ac-px-glass, #bae6fd); }
 .commit-review-page .commit-end-art .px-c-ground { fill: var(--ac-px-ground, #cbd5e1); }
+
+.commit-review-page .commit-end-art .px-tail {
+    transform-origin: 35px 25px;
+}
+
+.commit-review-page .commit-end-art .px-summer-night {
+    display: none;
+}
 
 .commit-review-page .commit-end-title {
     margin: 0;
@@ -1646,15 +1667,20 @@ body:has(.commit-review-page),
 }
 
 @media (prefers-reduced-motion: no-preference) {
-    .commit-review-page .commit-end-art .px-owl,
+    .commit-review-page .commit-end-art .px-raccoon,
+    .commit-review-page .commit-end-art .px-tail,
     .commit-review-page .commit-end-art .px-star,
     .commit-review-page .commit-end-art .px-sparkles,
-    .commit-review-page .commit-end-art .px-steam {
+    .commit-review-page .commit-end-art .px-accent {
         transition: transform 0.18s ease;
     }
 
-    .commit-review-page .commit-end-mascot:hover .px-owl {
-        animation: ac-owl-hop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    .commit-review-page .commit-end-mascot:hover .px-raccoon {
+        animation: ac-raccoon-hop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .commit-review-page .commit-end-mascot:hover .px-tail {
+        animation: ac-tail-wag 0.6s ease-out forwards;
     }
 
     .commit-review-page .commit-end-mascot:hover .px-star {
@@ -1665,16 +1691,23 @@ body:has(.commit-review-page),
         animation: ac-sparkle-twinkle 0.65s ease-out 1;
     }
 
-    .commit-review-page .commit-end-mascot:hover .px-steam {
-        animation: ac-steam-puff 0.65s ease-out 1;
+    .commit-review-page .commit-end-mascot:hover .px-accent {
+        animation: ac-accent-bob 0.65s ease-out 1;
     }
 }
 
-@keyframes ac-owl-hop {
+@keyframes ac-raccoon-hop {
     0% { transform: translateY(0); }
     40% { transform: translateY(-2.5px); }
     75% { transform: translateY(0); }
     100% { transform: translateY(-1px); }
+}
+
+@keyframes ac-tail-wag {
+    0% { transform: rotate(0deg); }
+    30% { transform: rotate(6deg); }
+    65% { transform: rotate(-3deg); }
+    100% { transform: rotate(2deg); }
 }
 
 @keyframes ac-star-pop {
@@ -1689,9 +1722,9 @@ body:has(.commit-review-page),
     70% { opacity: 1; }
 }
 
-@keyframes ac-steam-puff {
+@keyframes ac-accent-bob {
     0% { transform: translateY(0); opacity: 1; }
-    55% { transform: translateY(-1.5px); opacity: 0.35; }
+    55% { transform: translateY(-1.5px); opacity: 0.4; }
     100% { transform: translateY(0); opacity: 1; }
 }
 
@@ -2078,25 +2111,40 @@ body:has(.commit-review-page) .edit-all-fields-panel .edit-panel-hint {
 
     .commit-review-page .commit-end-banner {
         --ac-px-ink: #090d16;
+        --ac-px-rac-dk: #283344;
+        --ac-px-rac-mid: #66778e;
+        --ac-px-rac: #9aaec7;
+        --ac-px-rac-lt: #dfe7f2;
+        --ac-px-white: #f8fafc;
+        --ac-px-pupil: #05080f;
+        --ac-px-blush: #f472b6;
+        --ac-px-scarf: #0284c7;
+        --ac-px-scarf-hi: #7dd3fc;
         --ac-px-star: #38bdf8;
-        --ac-px-star-hi: #bae6fd;
-        --ac-px-star-dk: #0284c7;
+        --ac-px-star-hi: #e0f2fe;
+        --ac-px-star-dk: #0369a1;
         --ac-px-card: #e2e8f0;
         --ac-px-card-sh: #64748b;
         --ac-px-card-ln: #475569;
         --ac-px-ok: #4ade80;
-        --ac-px-owl-dk: #7c4f2b;
-        --ac-px-owl: #b37d50;
-        --ac-px-owl-lt: #d9ab82;
-        --ac-px-belly: #fef3c7;
-        --ac-px-gold: #fbbf24;
-        --ac-px-blush: #f472b6;
-        --ac-px-scarf: #0284c7;
-        --ac-px-scarf-hi: #7dd3fc;
+        --ac-px-leaf: #86efac;
         --ac-px-mug: #ef6459;
         --ac-px-mug-hi: #fca5a5;
+        --ac-px-gold: #fbbf24;
+        --ac-px-lemon: #fef08a;
+        --ac-px-sun-hi: #fef08a;
+        --ac-px-firefly: rgba(163, 230, 53, 0.58);
         --ac-px-steam: #cbd5e1;
+        --ac-px-glass: #7dd3fc;
         --ac-px-ground: #38383d;
+    }
+
+    .commit-review-page .commit-end-art .px-summer-day {
+        display: none;
+    }
+
+    .commit-review-page .commit-end-art .px-summer-night {
+        display: inline;
     }
 }
 
