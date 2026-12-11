@@ -51,8 +51,7 @@ pub(crate) async fn edit_deck(
             "Select owner, description, private, restrict_subdecks, restrict_notetypes from decks where human_hash = $1",
             &[&deck_hash],
         )
-        .await
-        .expect("Error preparing edit deck statement");
+        .await?;
     if owned_info.is_empty() {
         return Ok(Html("Deck not found.".to_string()));
     }
@@ -72,8 +71,6 @@ pub(crate) async fn edit_deck(
     let prevent_subdecks: bool = owned_info[0].get(3);
     let restrict_notetypes: bool = owned_info[0].get(4);
 
-    let changelogs = changelog_manager::get_changelogs(&appstate, &deck_hash).await?;
-
     // Load existing base subscriptions for this deck (as subscriber)
     let subs_rows = client
         .query(
@@ -82,6 +79,9 @@ pub(crate) async fn edit_deck(
         )
         .await
         .unwrap_or_default();
+    drop(client);
+
+    let changelogs = changelog_manager::get_changelogs(&appstate, &deck_hash).await?;
     let mut base_links: Vec<BasicDeckInfo> = Vec::new();
     for r in subs_rows {
         base_links.push(BasicDeckInfo {
@@ -112,30 +112,32 @@ pub(crate) async fn post_edit_deck(
     user: User,
     Json(edit_deck_data): Json<structs::EditDecksData>,
 ) -> Result<impl IntoResponse, Error> {
-    let client = database::client(&appstate).await?;
     let data = edit_deck_data;
 
     owned_deck_id(&appstate, &data.hash, user.id()).await?; // only for checking if user owns the deck
 
     let cleaned_desc =
         build_deck_description_for_save(&data.description, data.custom_css.as_deref());
-    client
-        .query(
-            "
+    {
+        let client = database::client(&appstate).await?;
+        client
+            .query(
+                "
         UPDATE decks 
         SET description = $1, private = $2, restrict_subdecks = $3, restrict_notetypes = $4
         WHERE human_hash = $5
         AND owner = $6",
-            &[
-                &cleaned_desc,
-                &data.is_private,
-                &data.prevent_subdecks,
-                &data.restrict_notetypes,
-                &data.hash,
-                &user.id(),
-            ],
-        )
-        .await?;
+                &[
+                    &cleaned_desc,
+                    &data.is_private,
+                    &data.prevent_subdecks,
+                    &data.restrict_notetypes,
+                    &data.hash,
+                    &user.id(),
+                ],
+            )
+            .await?;
+    }
 
     if !data.changelog.trim().is_empty() {
         changelog_manager::insert_new_changelog(&appstate, &data.hash, &data.changelog).await?;
@@ -166,29 +168,25 @@ pub(crate) async fn delete_deck(
     user: User,
     Path(deck_hash): Path<String>,
 ) -> Result<impl IntoResponse, Error> {
-    let db_state_clone = Arc::clone(&appstate);
-
-    let client: SharedConn = match db_state_clone.db_pool.get_owned().await {
-        Ok(pool) => pool,
-        Err(err) => {
-            tracing::error!(error = %err, "Failed to get database connection pool");
-            return Err(error::Error::DatabaseConnection);
-        }
-    };
     let _ = owned_deck_id(&appstate, &deck_hash, user.id()).await?; // only for checking if user owns the deck
 
-    client
-        .query(
-            "UPDATE decks SET deleted_at = NOW() WHERE id IN (
-                WITH RECURSIVE subdecks AS (
-                    SELECT id FROM decks WHERE human_hash = $1
-                    UNION ALL
-                    SELECT d.id FROM decks d JOIN subdecks s ON s.id = d.parent
-                ) SELECT id FROM subdecks
-            )",
-            &[&deck_hash],
-        )
-        .await?;
+    {
+        let client = database::client(&appstate).await?;
+        client
+            .query(
+                "UPDATE decks SET deleted_at = NOW() WHERE id IN (
+                    WITH RECURSIVE subdecks AS (
+                        SELECT id FROM decks WHERE human_hash = $1
+                        UNION ALL
+                        SELECT d.id FROM decks d JOIN subdecks s ON s.id = d.parent
+                    ) SELECT id FROM subdecks
+                )",
+                &[&deck_hash],
+            )
+            .await?;
+    }
+
+    let db_state_clone = Arc::clone(&appstate);
 
     // Run on the Tokio runtime
     tokio::spawn(async move {
@@ -227,13 +225,16 @@ pub(crate) async fn delete_deck(
         }
 
         // This query cleans up unused notetypes
-        client
+        if let Err(err) = client
             .query(
                 "DELETE FROM notetype WHERE id NOT IN (SELECT DISTINCT notetype FROM notes)",
                 &[],
             )
             .await
-            .unwrap();
+        {
+            tracing::warn!(error = %err, deck_hash = %deck_hash, "Failed to clean up unused notetypes after deck deletion");
+        }
+        drop(client);
 
         if let Err(err) = purge_s3_deck_assets(&db_state_clone, &deck_hash).await {
             tracing::warn!(error = %err, deck_hash = %deck_hash, "Failed to purge S3 assets for deck");
@@ -321,7 +322,7 @@ pub(crate) async fn get_notes_from_deck(
     let notes = note_manager::retrieve_notes(&appstate, &deck_hash).await?;
 
     let client = database::client(&appstate).await?;
-    let deck_info = client.query("Select id, name, description, human_hash, owner, TO_CHAR(last_update, 'MM/DD/YYYY') AS last_update from decks where human_hash = $1 Limit 1", &[&deck_hash]).await.expect("Error preparing deck notes statement");
+    let deck_info = client.query("Select id, name, description, human_hash, owner, TO_CHAR(last_update, 'MM/DD/YYYY') AS last_update from decks where human_hash = $1 Limit 1", &[&deck_hash]).await?;
     if deck_info.is_empty() {
         return error_page(&appstate, &error::Error::DeckNotFound.to_string())
             .map(axum::response::IntoResponse::into_response);
@@ -334,8 +335,8 @@ pub(crate) async fn get_notes_from_deck(
             "Select name, human_hash from decks where parent = $1",
             &[&id],
         )
-        .await
-        .expect("Error getting children from decks");
+        .await?;
+    drop(client);
     let mut childr = vec![];
     for row in children_rows {
         childr.push(BasicDeckInfo {
@@ -399,13 +400,10 @@ pub(crate) async fn deck_overview(
         WHERE (deck_stats.private = false OR deck_stats.owner = $1) AND decks.deleted_at IS NULL
         ",
         )
-        .await
-        .expect("Error preparing decks overview statement");
+        .await?;
 
-    let rows = client
-        .query(&stmt, &[&user_id])
-        .await
-        .expect("Error executing decks overview statement");
+    let rows = client.query(&stmt, &[&user_id]).await?;
+    drop(client);
 
     for row in rows {
         decks.push(DeckOverview {
@@ -468,28 +466,30 @@ pub(crate) async fn manage_decks(
         WHERE parent IS NULL and owner = $1 and deleted_at IS NULL
     ",
         )
-        .await
-        .expect("Error preparing decks overview statement");
+        .await?;
 
     let mut context = tera::Context::new();
 
-    let rows = client
-        .query(&stmt, &[&user.id()])
-        .await
-        .expect("Error executing decks overview statement");
+    let rows = client.query(&stmt, &[&user.id()]).await?;
+    drop(client);
 
     for row in rows {
+        let deck_id: i64 = row.get(0);
+        let note_count = match note_manager::get_notes_count_in_deck(&appstate, deck_id).await {
+            Ok(count) => count.to_string(),
+            Err(err) => {
+                tracing::warn!(error = %err, deck_id, "Failed to get note count for deck overview");
+                return Err(Error::DatabaseConnection);
+            }
+        };
         decks.push(DeckOverview {
             owner: row.get(4),
-            id: row.get(0),
+            id: deck_id,
             name: row.get(1),
             desc: cleanser::clean(row.get::<_, Option<String>>(2).as_deref().unwrap_or("")),
             hash: row.get(3),
             last_update: row.get(5),
-            notes: note_manager::get_notes_count_in_deck(&appstate, row.get(0))
-                .await
-                .unwrap()
-                .to_string(),
+            notes: note_count,
             children: vec![],
             subscriptions: row.get(6),
             stats_enabled: row.get(7),

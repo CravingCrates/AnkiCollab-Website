@@ -75,17 +75,30 @@ pub(crate) fn clear_session_response(
     response
 }
 
+fn map_auth_check_result(res: Return<bool>) -> Result<bool, Error> {
+    match res {
+        Ok(access) => Ok(access),
+        Err(err @ (Error::DatabaseConnection | Error::BB8(_))) => Err(err),
+        Err(_) => Ok(false),
+    }
+}
+
 pub(crate) async fn access_check(
     appstate: &Arc<AppState>,
     deck_id: i64,
     user: &User,
 ) -> Result<bool, Error> {
-    let access = match suggestion_manager::is_authorized(appstate, user, deck_id).await {
-        Ok(access) => access,
-        Err(_error) => return Ok(false),
-    };
+    map_auth_check_result(suggestion_manager::is_authorized(appstate, user, deck_id).await)
+}
 
-    Ok(access)
+pub(crate) async fn access_check_with_client(
+    client: &impl tokio_postgres::GenericClient,
+    deck_id: i64,
+    user: &User,
+) -> Result<bool, Error> {
+    map_auth_check_result(
+        suggestion_manager::is_authorized_with_client(client, user, deck_id).await,
+    )
 }
 
 pub(crate) async fn resolve_deck_id_by_hash(appstate: &Arc<AppState>, hash: &str) -> Return<i64> {
@@ -116,5 +129,16 @@ mod tests {
             resp.headers().get("clear-site-data").unwrap(),
             "\"cookies\", \"storage\""
         );
+    }
+
+    #[test]
+    fn map_auth_check_result_propagates_pool_errors_and_denies_others() {
+        assert!(map_auth_check_result(Ok(true)).unwrap());
+        assert!(!map_auth_check_result(Ok(false)).unwrap());
+        assert!(matches!(
+            map_auth_check_result(Err(Error::DatabaseConnection)),
+            Err(Error::DatabaseConnection)
+        ));
+        assert!(!map_auth_check_result(Err(Error::DeckNotFound)).unwrap());
     }
 }

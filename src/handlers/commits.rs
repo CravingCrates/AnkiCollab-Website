@@ -288,7 +288,8 @@ pub(crate) async fn review_commit(
     }
     let deck_id: i64 = q_guid[0].get(0);
 
-    let access = suggestion_manager::is_authorized(&appstate, &user, deck_id).await?;
+    let access = suggestion_manager::is_authorized_with_client(&*client, &user, deck_id).await?;
+    drop(client);
     let notemodels = notetype_manager::notetypes_by_commit(&appstate, commit_id).await?;
 
     if wants_json {
@@ -363,11 +364,9 @@ pub(crate) async fn review_commit_preview(
             .map(IntoResponse::into_response);
     }
 
-    let (commit, notes_page, notemodels) = tokio::try_join!(
-        commit_manager::get_commit_info(&appstate, commit_id),
-        commit_manager::preview_notes_by_commit(&appstate, commit_id, 0, 5),
-        notetype_manager::notetypes_by_commit(&appstate, commit_id),
-    )?;
+    let commit = commit_manager::get_commit_info(&appstate, commit_id).await?;
+    let notes_page = commit_manager::preview_notes_by_commit(&appstate, commit_id, 0, 5).await?;
+    let notemodels = notetype_manager::notetypes_by_commit(&appstate, commit_id).await?;
 
     let mut context = tera::Context::new();
     context.insert("commit", &commit);
@@ -396,6 +395,7 @@ pub(crate) async fn commit_history_page(
     }
     let client = database::client(&appstate).await?;
     let notes = note_history::fetch_commit_history(&client, commit_id).await?;
+    drop(client);
     let mut context = tera::Context::new();
     context.insert("commit_id", &commit_id);
     context.insert("notes", &notes);

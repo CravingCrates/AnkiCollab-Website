@@ -1,7 +1,8 @@
 use std::env;
 use std::sync::Arc;
+use std::time::Duration;
 
-use bb8_postgres::bb8::{Pool, PooledConnection};
+use bb8_postgres::bb8::{ErrorSink, Pool, PooledConnection};
 use bb8_postgres::{tokio_postgres::NoTls, PostgresConnectionManager};
 
 use crate::error::Error::{DatabaseConnection, Unauthorized};
@@ -35,6 +36,19 @@ pub struct AppState {
     pub webhook_test_cooldown: Arc<crate::webhook_worker::WebhookTestCooldown>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TracingErrorSink;
+
+impl ErrorSink<tokio_postgres::Error> for TracingErrorSink {
+    fn sink(&self, error: tokio_postgres::Error) {
+        tracing::warn!(error = %error, "Database pool connection error");
+    }
+
+    fn boxed_clone(&self) -> Box<dyn ErrorSink<tokio_postgres::Error>> {
+        Box::new(*self)
+    }
+}
+
 pub async fn establish_pool_connection() -> Result<
     Pool<PostgresConnectionManager<NoTls>>,
     Box<dyn std::error::Error + Send + Sync + 'static>,
@@ -48,6 +62,8 @@ pub async fn establish_pool_connection() -> Result<
     let pool = Pool::builder()
         .min_idle(Some(1))
         .max_size(12)
+        .connection_timeout(Duration::from_secs(15))
+        .error_sink(Box::new(TracingErrorSink))
         .build(conn_manager)
         .await?;
     Ok(pool)
@@ -59,7 +75,13 @@ pub async fn client(
     match db_state.db_pool.get().await {
         Ok(pool) => Ok(pool),
         Err(err) => {
-            tracing::error!(error = %err, "Failed to get database connection from pool");
+            let pool_state = db_state.db_pool.state();
+            tracing::error!(
+                error = %err,
+                pool_connections = pool_state.connections,
+                pool_idle = pool_state.idle_connections,
+                "Failed to get database connection from pool"
+            );
             Err(DatabaseConnection)
         }
     }
@@ -82,5 +104,16 @@ pub async fn owned_deck_id(
         Err(Unauthorized)
     } else {
         Ok(owned_info[0].get(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracing_error_sink_clones_cleanly() {
+        let sink = TracingErrorSink;
+        let _cloned: Box<dyn ErrorSink<tokio_postgres::Error>> = sink.boxed_clone();
     }
 }

@@ -162,8 +162,8 @@ pub(crate) async fn page_subscription_policy(
     if base_id == 0 {
         return error_page(&appstate, "Base deck not found.").map(IntoResponse::into_response);
     }
-    let client_check = database::client(&appstate).await?;
-    let exists = client_check.query(
+    let client = database::client(&appstate).await?;
+    let exists = client.query(
         "SELECT 1 FROM deck_subscriptions WHERE subscriber_deck_id = $1 AND base_deck_id = $2 LIMIT 1",
         &[&sub_id, &base_id]
     ).await?;
@@ -176,7 +176,6 @@ pub(crate) async fn page_subscription_policy(
     }
 
     // Build notetype metadata for the subtree
-    let client = database::client(&appstate).await?;
     let nt_rows = client
         .query(
             r"
@@ -211,6 +210,7 @@ pub(crate) async fn page_subscription_policy(
         }
         notetypes_meta.push(serde_json::json!({"id": nt_id, "name": nt_name, "fields": fs}));
     }
+    drop(client);
 
     let mut context = tera::Context::new();
     context.insert("user", &user);

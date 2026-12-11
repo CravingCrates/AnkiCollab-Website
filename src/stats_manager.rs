@@ -4,7 +4,6 @@ use crate::structs::{
     DeckBaseStatsInfo, DeckStatsInfo, NoteStatsInfo, NotetypeStatsInfo, RetentionBucket,
     RetentionTrendPoint, TagStatsInfo,
 };
-use async_recursion::async_recursion;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use time::{Date, Duration};
@@ -428,13 +427,10 @@ pub async fn get_leaf_decks(db_state: &database::AppState) -> Result<Vec<i64>, D
     Ok(leaf_decks)
 }
 
-#[allow(clippy::double_must_use)]
-#[async_recursion]
-pub async fn calculate_average_retention(
-    db_state: &database::AppState,
+async fn calculate_average_retention_with_client(
+    client: &impl tokio_postgres::GenericClient,
     deck: i64,
 ) -> Result<Option<f32>, DynError> {
-    let client = database::client(db_state).await?;
     let query = "
         WITH notes_with_stats AS (
             SELECT n.id, cs.retention, 1 as note_count
@@ -468,14 +464,19 @@ pub async fn calculate_average_retention(
     Ok(average_retention)
 }
 
-#[allow(clippy::double_must_use)]
-#[async_recursion]
+pub async fn calculate_average_retention(
+    db_state: &database::AppState,
+    deck: i64,
+) -> Result<Option<f32>, DynError> {
+    let client = database::client(db_state).await?;
+    calculate_average_retention_with_client(&*client, deck).await
+}
+
 pub async fn update_deck_and_parent_retention(
     db_state: &database::AppState,
     deck: i64,
 ) -> Result<(), DynError> {
     let client = database::client(db_state).await?;
-    // Get the note count for the current deck and its subdecks
     let update_note_count_query = "
         UPDATE decks
         SET notes_with_stats_count = (
@@ -489,18 +490,27 @@ pub async fn update_deck_and_parent_retention(
         )
         WHERE id = $1
     ";
-    client.execute(update_note_count_query, &[&deck]).await?;
+    let parent_query = "SELECT parent FROM decks WHERE id = $1";
+    let update_retention_query = "UPDATE decks SET retention = $2 WHERE id = $1";
 
-    let retention = calculate_average_retention(db_state, deck).await?;
-    if let Some(retention) = retention {
-        let parent_query = "SELECT parent FROM decks WHERE id = $1";
-        let rows = client.query(parent_query, &[&deck]).await?;
+    let mut current = Some(deck);
+    let mut visited = HashSet::new();
 
-        let query = "UPDATE decks SET retention = $2 WHERE id = $1";
-        client.execute(query, &[&deck, &retention]).await?;
+    while let Some(deck_id) = current {
+        if !visited.insert(deck_id) {
+            break;
+        }
+        client.execute(update_note_count_query, &[&deck_id]).await?;
 
-        if let Some(parent_deck) = rows.first().and_then(|row| row.get::<_, Option<i64>>(0)) {
-            update_deck_and_parent_retention(db_state, parent_deck).await?;
+        let retention = calculate_average_retention_with_client(&*client, deck_id).await?;
+        if let Some(retention) = retention {
+            let rows = client.query(parent_query, &[&deck_id]).await?;
+            client
+                .execute(update_retention_query, &[&deck_id, &retention])
+                .await?;
+            current = rows.first().and_then(|row| row.get::<_, Option<i64>>(0));
+        } else {
+            current = None;
         }
     }
 

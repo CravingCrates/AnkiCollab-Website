@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::database::{self, owned_deck_id, AppState};
+use crate::database::{self, AppState};
 use crate::error::Error;
 use crate::handlers::common::{access_check, check_login, error_page};
 use crate::stats_cache::DeckStatsPayload;
@@ -147,20 +147,20 @@ pub(crate) async fn toggle_stats(
     let client = database::client(&appstate).await?;
     let owned_info = client
         .query(
-            "Select owner from decks where human_hash = $1 AND deleted_at IS NULL",
+            "Select id, owner from decks where human_hash = $1 AND deleted_at IS NULL",
             &[&deck_hash],
         )
         .await?;
+    drop(client);
     if owned_info.is_empty() {
         return Ok(Redirect::to("/"));
     }
-    let owner: i32 = owned_info[0].get(0);
+    let deck_id: i64 = owned_info[0].get(0);
+    let owner: i32 = owned_info[0].get(1);
 
     if owner != user.id() {
         return Ok(Redirect::to("/"));
     }
-
-    let deck_id = owned_deck_id(&appstate, &deck_hash, user.id()).await?;
 
     stats_manager::toggle_stats(&appstate, deck_id)
         .await

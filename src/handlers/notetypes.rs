@@ -25,8 +25,7 @@ pub(crate) async fn edit_notetype(
             "SELECT 1 FROM notetype WHERE (owner = $1 AND id = $3) OR $2 LIMIT 1",
             &[&user.id(), &user.is_admin, &notetype_id],
         )
-        .await
-        .expect("Error preparing edit notetype statement");
+        .await?;
     if owned_info.is_empty() {
         return error_page(&appstate, &error::Error::Unauthorized.to_string());
     }
@@ -36,15 +35,14 @@ pub(crate) async fn edit_notetype(
             "Select name, css from notetype where id = $1",
             &[&notetype_id],
         )
-        .await
-        .expect("Error preparing edit notetype statement");
+        .await?;
     let notetype_template_info = client
         .query(
             "Select id, qfmt, afmt, name from notetype_template where notetype = $1",
             &[&notetype_id],
         )
-        .await
-        .expect("Error preparing edit notetype statement");
+        .await?;
+    drop(client);
 
     let protected_fields = notetype_manager::get_protected_fields(&appstate, notetype_id).await?;
 

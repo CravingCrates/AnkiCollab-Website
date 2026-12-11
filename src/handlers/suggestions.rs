@@ -9,7 +9,7 @@ use axum_client_ip::ClientIp;
 
 use crate::database::{self, AppState};
 use crate::error::{self, Error};
-use crate::handlers::common::access_check;
+use crate::handlers::common::{access_check, access_check_with_client};
 use crate::structs::{DeckId, FieldId, Return};
 use crate::user::User;
 use crate::{cleanser, media_reference_manager, structs, suggestion_manager, webhook_manager};
@@ -392,7 +392,7 @@ pub(crate) async fn get_all_fields_for_edit(
     };
 
     // Check user has access to this deck
-    if !access_check(&appstate, deck_id, &user).await? {
+    if !access_check_with_client(&*client, deck_id, &user).await? {
         return Ok(Json(serde_json::json!({
             "error": "Unauthorized"
         })));
@@ -414,11 +414,12 @@ pub(crate) async fn get_all_fields_for_edit(
 
     let commit_deck_id: i64 = commit_deck_row.unwrap().get(0);
 
-    if !access_check(&appstate, commit_deck_id, &user).await? {
+    if !access_check_with_client(&*client, commit_deck_id, &user).await? {
         return Ok(Json(serde_json::json!({
             "error": "Unauthorized"
         })));
     }
+    drop(client);
 
     match suggestion_manager::get_all_fields_for_edit(&appstate, note_id, commit_id).await {
         Ok(response) => Ok(Json(serde_json::json!(response))),
@@ -439,7 +440,7 @@ pub(crate) async fn batch_update_field_suggestions(
     Json(payload): Json<structs::BatchFieldSuggestionRequest>,
 ) -> Result<impl IntoResponse, Error> {
     // Get the deck ID for this note to check authorization
-    let client = database::client(&appstate).await?;
+    let mut client = database::client(&appstate).await?;
     let deck_row = client
         .query_opt(
             "SELECT deck FROM notes WHERE id = $1 AND deleted = false",
@@ -460,7 +461,7 @@ pub(crate) async fn batch_update_field_suggestions(
     };
 
     // Check user has access to this deck
-    if !access_check(&appstate, deck_id, &user).await? {
+    if !access_check_with_client(&*client, deck_id, &user).await? {
         return Ok(Json(structs::BatchFieldSuggestionResponse {
             success: false,
             updated_count: 0,
@@ -488,8 +489,7 @@ pub(crate) async fn batch_update_field_suggestions(
     }
 
     let ip_str = client_ip.to_string();
-    let mut db_client = database::client(&appstate).await?;
-    let tx = db_client.transaction().await?;
+    let tx = client.transaction().await?;
 
     match suggestion_manager::batch_create_or_update_field_suggestions(
         &tx,
@@ -570,7 +570,7 @@ pub(crate) async fn add_tag_suggestion(
     Json(payload): Json<structs::AddTagSuggestionRequest>,
 ) -> Result<impl IntoResponse, Error> {
     // Get the deck ID for this note to check authorization
-    let client = database::client(&appstate).await?;
+    let mut client = database::client(&appstate).await?;
     let deck_row = client
         .query_opt(
             "SELECT deck FROM notes WHERE id = $1 AND deleted = false",
@@ -588,7 +588,7 @@ pub(crate) async fn add_tag_suggestion(
         }
     };
 
-    if !access_check(&appstate, deck_id, &user).await? {
+    if !access_check_with_client(&*client, deck_id, &user).await? {
         return Ok(Json(structs::AddTagSuggestionResponse {
             success: false,
             tag_id: None,
@@ -603,8 +603,7 @@ pub(crate) async fn add_tag_suggestion(
         }));
     }
 
-    let mut db_client = database::client(&appstate).await?;
-    let tx = db_client.transaction().await?;
+    let tx = client.transaction().await?;
 
     let ip_str = client_ip.to_string();
     match suggestion_manager::create_tag_suggestion(

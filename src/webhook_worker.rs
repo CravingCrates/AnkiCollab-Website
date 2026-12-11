@@ -246,6 +246,7 @@ pub async fn send_test_webhook(
                     &[&webhook_id, &deck_id],
                 )
                 .await;
+            drop(client);
             get_webhook_view(state, deck_id, webhook_id)
                 .await
                 .map_err(|_| "Failed to reload webhook status.".to_string())?

@@ -97,9 +97,10 @@ pub async fn get_name_by_hash(
     Ok(Some(name))
 }
 
-pub async fn get_note_data(db_state: &database::AppState, note_id: NoteId) -> Return<NoteData> {
-    let client = database::client(db_state).await?;
-
+pub async fn get_note_data_with_client(
+    client: &impl tokio_postgres::GenericClient,
+    note_id: NoteId,
+) -> Return<Option<(NoteData, i64)>> {
     let note_query = "
         SELECT n.id, n.guid,
                TO_CHAR(n.last_update, 'MM/DD/YYYY HH12:MI AM') AS last_update,
@@ -107,7 +108,8 @@ pub async fn get_note_data(db_state: &database::AppState, note_id: NoteId) -> Re
                (SELECT owner FROM decks WHERE id = n.deck) AS owner,
                (SELECT full_path FROM decks WHERE id = n.deck) AS full_path,
                n.notetype,
-               EXISTS (SELECT 1 FROM note_inheritance ni WHERE ni.subscriber_note_id = n.id) AS is_inherited
+               EXISTS (SELECT 1 FROM note_inheritance ni WHERE ni.subscriber_note_id = n.id) AS is_inherited,
+               n.deck
         FROM notes n
         WHERE n.id = $1 AND n.deleted = false
     ";
@@ -159,7 +161,9 @@ pub async fn get_note_data(db_state: &database::AppState, note_id: NoteId) -> Re
         note_move_decks: Vec::new(),
     };
 
-    let note_res = client.query_one(note_query, &[&note_id]).await?;
+    let Some(note_res) = client.query_opt(note_query, &[&note_id]).await? else {
+        return Ok(None);
+    };
     let note_guid: String = note_res.get(1);
     let note_last_update: String = note_res.get(2);
     let note_reviewed: bool = note_res.get(3);
@@ -167,6 +171,7 @@ pub async fn get_note_data(db_state: &database::AppState, note_id: NoteId) -> Re
     let note_deck: String = note_res.get(5);
     let notetype: i64 = note_res.get(6);
     let is_inherited_row: bool = note_res.get(7);
+    let deck_id: i64 = note_res.get(8);
 
     current_note.id = note_id;
     current_note.guid = note_guid;
@@ -390,7 +395,7 @@ pub async fn get_note_data(db_state: &database::AppState, note_id: NoteId) -> Re
             }
         }
     }
-    Ok(current_note)
+    Ok(Some((current_note, deck_id)))
 }
 
 // Only show at most 1k cards. everything else is too much for the website to load. TODO Later: add incremental loading instead
@@ -505,7 +510,7 @@ pub async fn deny_note_removal_request(
     }
     let deck_id: i64 = q_guid[0].get(0);
 
-    let access = suggestion_manager::is_authorized(db_state, &user, deck_id).await?;
+    let access = suggestion_manager::is_authorized_with_client(&*client, &user, deck_id).await?;
     if !access {
         return Err("Unauthorized.".into());
     }
@@ -523,7 +528,6 @@ pub async fn deny_note_removal_request(
 // We skip a few steps if the caller is a bulk approve since they handle some stuff
 pub async fn mark_note_deleted(
     tx: &tokio_postgres::Transaction<'_>,
-    db_state: &database::AppState,
     note_id: i64,
     user: user::User,
     bulk: bool,
@@ -541,7 +545,7 @@ pub async fn mark_note_deleted(
     let deck_id: i64 = q_guid[0].get(1);
 
     if !bulk {
-        let access = suggestion_manager::is_authorized(db_state, &user, deck_id).await?;
+        let access = suggestion_manager::is_authorized_with_client(tx, &user, deck_id).await?;
         if !access {
             return Err(Unauthorized);
         }

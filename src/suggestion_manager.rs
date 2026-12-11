@@ -142,8 +142,11 @@ async fn capture_note_snapshot(
     })))
 }
 
-pub async fn is_authorized(db_state: &database::AppState, user: &User, deck: i64) -> Return<bool> {
-    let client = database::client(db_state).await?;
+pub async fn is_authorized_with_client(
+    client: &impl tokio_postgres::GenericClient,
+    user: &User,
+    deck: i64,
+) -> Return<bool> {
     let query = r"
         WITH RECURSIVE parent_decks AS (
             SELECT id, parent
@@ -173,6 +176,11 @@ pub async fn is_authorized(db_state: &database::AppState, user: &User, deck: i64
     Ok(!rows.is_empty())
 }
 
+pub async fn is_authorized(db_state: &database::AppState, user: &User, deck: i64) -> Return<bool> {
+    let client = database::client(db_state).await?;
+    is_authorized_with_client(&*client, user, deck).await
+}
+
 // Only used for unreviewed cards to prevent them from being added to the deck. Existing cards should use mark_note_deleted instead
 pub async fn delete_card(
     db_state: &database::AppState,
@@ -193,7 +201,7 @@ pub async fn delete_card(
     let guid: String = q_guid[0].get(0);
     let deck_id: i64 = q_guid[0].get(1);
 
-    let access = is_authorized(db_state, &user, deck_id).await?;
+    let access = is_authorized_with_client(&*client, &user, deck_id).await?;
     if !access {
         return Err(Unauthorized);
     }
@@ -210,7 +218,6 @@ pub async fn delete_card(
 // If bulk is true, we skip a few steps that have already been handled by the caller
 pub async fn approve_card(
     tx: &tokio_postgres::Transaction<'_>,
-    db_state: &database::AppState,
     note_id: i64,
     user: &User,
     bulk: bool,
@@ -228,7 +235,7 @@ pub async fn approve_card(
     let was_reviewed: bool = q_guid[0].get(1);
 
     if !bulk {
-        let access = is_authorized(db_state, user, deck_id).await?;
+        let access = is_authorized_with_client(tx, user, deck_id).await?;
         if !access {
             return Err(Unauthorized);
         }
@@ -1643,7 +1650,7 @@ pub async fn merge_by_note_ids(
     let deck_id: i64 = q_guid[0].get(0);
 
     // Verify user authorization
-    let access = is_authorized(db_state, user, deck_id).await?;
+    let access = is_authorized_with_client(&*client, user, deck_id).await?;
     if !access {
         return Err(Unauthorized);
     }
@@ -1698,16 +1705,8 @@ pub async fn merge_by_note_ids(
         let is_reviewed = valid_note_map.get(&note_id).copied().unwrap_or(false);
 
         let tx = client.transaction().await?;
-        let result = process_single_note_merge(
-            &tx,
-            db_state,
-            commit_id,
-            note_id,
-            is_reviewed,
-            approve,
-            user,
-        )
-        .await;
+        let result =
+            process_single_note_merge(&tx, commit_id, note_id, is_reviewed, approve, user).await;
 
         match result {
             Ok(()) => {
@@ -1764,7 +1763,6 @@ pub async fn merge_by_note_ids(
 /// of merging or denying a single note.
 async fn process_single_note_merge(
     tx: &tokio_postgres::Transaction<'_>,
-    db_state: &database::AppState,
     commit_id: i32,
     note_id: i64,
     is_reviewed: bool,
@@ -1825,7 +1823,7 @@ async fn process_single_note_merge(
 
         // Process deletion
         if has_deletion {
-            note_manager::mark_note_deleted(tx, db_state, note_id, user.clone(), true).await?;
+            note_manager::mark_note_deleted(tx, note_id, user.clone(), true).await?;
         }
 
         // Process move
@@ -1836,7 +1834,7 @@ async fn process_single_note_merge(
 
         // If note is unreviewed, approve it
         if !is_reviewed {
-            approve_card(tx, db_state, note_id, user, true).await?;
+            approve_card(tx, note_id, user, true).await?;
         }
 
         // Collect and update timestamps
@@ -1951,7 +1949,7 @@ pub async fn merge_by_commit(
     }
     let deck_id: i64 = q_guid[0].get(0);
 
-    let access = is_authorized(db_state, &user, deck_id).await?;
+    let access = is_authorized_with_client(&*client, &user, deck_id).await?;
     if !access {
         return Err(Unauthorized);
     }
@@ -2178,7 +2176,7 @@ pub async fn merge_by_commit(
                     .await?;
             }
             for note in &deleted_notes {
-                note_manager::mark_note_deleted(&tx, db_state, *note, user.clone(), true).await?;
+                note_manager::mark_note_deleted(&tx, *note, user.clone(), true).await?;
             }
             for (note_id, target_deck) in &moved_deck_suggestion {
                 approve_move_note_request(
@@ -2198,7 +2196,7 @@ pub async fn merge_by_commit(
                 let note_id: i64 = row.get(0);
                 let reviewed: bool = row.get(1);
                 if !reviewed {
-                    let _ = approve_card(&tx, db_state, note_id, &user, true).await?;
+                    let _ = approve_card(&tx, note_id, &user, true).await?;
                 }
                 bump.push(note_id);
             }

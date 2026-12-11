@@ -27,43 +27,32 @@ pub(crate) async fn review_note(
         return Ok(Redirect::to("/login").into_response());
     }
 
-    let note = match note_manager::get_note_data(&appstate, note_id).await {
-        Ok(note) => note,
-        Err(_error) => {
-            return error_page(
-                &appstate,
-                &error::Error::NoteNotFound(NoteNotFoundContext::InvalidData).to_string(),
-            )
-            .map(axum::response::IntoResponse::into_response);
-        }
+    let client = database::client(&appstate).await?;
+    let Some((note, deck_id)) = note_manager::get_note_data_with_client(&*client, note_id).await?
+    else {
+        drop(client);
+        return error_page(
+            &appstate,
+            &error::Error::NoteNotFound(NoteNotFoundContext::InvalidData).to_string(),
+        )
+        .map(axum::response::IntoResponse::into_response);
     };
 
     if note.id == 0 {
         // Invalid data // No note found!
+        drop(client);
         return error_page(
             &appstate,
             &error::Error::NoteNotFound(NoteNotFoundContext::InvalidData).to_string(),
         )
         .map(axum::response::IntoResponse::into_response);
     }
-
-    // access boolean previously used for template conditions; removed as unused
 
     // Safe unwrap: we early-returned if user.is_none()
     let current_user = user.as_ref().unwrap();
-    let client = database::client(&appstate).await?;
-    let q_guid = client
-        .query("Select deck from notes where id = $1", &[&note_id])
-        .await?;
-    if q_guid.is_empty() {
-        return error_page(
-            &appstate,
-            &error::Error::NoteNotFound(NoteNotFoundContext::InvalidData).to_string(),
-        )
-        .map(axum::response::IntoResponse::into_response);
-    }
-    let deck_id: i64 = q_guid[0].get(0);
-    let access = suggestion_manager::is_authorized(&appstate, current_user, deck_id).await?;
+    let access =
+        suggestion_manager::is_authorized_with_client(&*client, current_user, deck_id).await?;
+    drop(client);
 
     context.insert("note", &note);
     context.insert("access", &access);
@@ -100,8 +89,9 @@ pub(crate) async fn note_history_page(
     }
     let deck_id: i64 = row_opt.unwrap().get(0);
     let u = user.as_ref().unwrap();
-    let _ = suggestion_manager::is_authorized(&appstate, u, deck_id).await?; // we still render even if not owner; access boolean not used here yet
+    let _ = suggestion_manager::is_authorized_with_client(&*client, u, deck_id).await?; // we still render even if not owner; access boolean not used here yet
     let history = note_history::fetch_note_history(&client, note_id).await?;
+    drop(client);
     let mut context = tera::Context::new();
     context.insert("note_id", &note_id);
     context.insert("events", &history.events);
@@ -121,7 +111,7 @@ pub(crate) async fn accept_note(
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?;
     let tx = client.transaction().await?;
-    match suggestion_manager::approve_card(&tx, &appstate, note_id, &user, false).await {
+    match suggestion_manager::approve_card(&tx, note_id, &user, false).await {
         Ok(res) => {
             tx.commit().await?;
             if let Some(cid) = pending_commit {
@@ -206,7 +196,7 @@ pub(crate) async fn remove_note_from_deck(
         .flatten()
         .map(|r| r.get(0));
     let tx = client.transaction().await?;
-    match note_manager::mark_note_deleted(&tx, &appstate, note_id, user, false).await {
+    match note_manager::mark_note_deleted(&tx, note_id, user, false).await {
         Ok(res) => {
             tx.commit().await?;
             if let Some(cid) = deletion_commit {
