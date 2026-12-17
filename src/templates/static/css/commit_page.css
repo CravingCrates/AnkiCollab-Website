@@ -1444,6 +1444,11 @@ body:has(.commit-review-page),
     word-break: break-word;
 }
 
+.commit-review-page .reviewed-fields-stack .field-item.compact .note-content-display:has(.mathjax-rendered) {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+}
+
 .commit-review-page .reviewed-fields-stack .note-content-display :is(table, pre, code, img) {
     max-width: 100%;
     box-sizing: border-box;
@@ -2069,6 +2074,10 @@ body:has(.commit-review-page) .edit-all-fields-panel .edit-panel-hint {
 
     body:has(.commit-review-page) .edit-all-fields-panel .trumbowyg-button-pane button svg {
         fill: #e2e8f0;
+    }
+
+    body:has(.commit-review-page) .edit-all-fields-panel .trumbowyg-button-pane button.trumbowyg-mathjax-btn {
+        color: #e2e8f0;
     }
 
     body:has(.commit-review-page) .edit-all-fields-panel .trumbowyg-button-pane button:is(:hover, :focus-visible, .trumbowyg-active) {

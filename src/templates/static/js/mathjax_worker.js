@@ -315,12 +315,26 @@
             maxBuffer: 10240
         },
         svg: {
-            fontCache: 'none'
+            fontCache: 'none',
+            minScale: 0.75
         },
         startup: {
             typeset: false,
             ready: function () {
                 window.MathJax.startup.defaultReady();
+                const mmlNodes =
+                    window.MathJax._ &&
+                    window.MathJax._.core &&
+                    window.MathJax._.core.MmlTree &&
+                    window.MathJax._.core.MmlTree.MmlNodes;
+                if (mmlNodes) {
+                    if (mmlNodes.math && mmlNodes.math.MmlMath && mmlNodes.math.MmlMath.defaults) {
+                        mmlNodes.math.MmlMath.defaults.scriptminsize = '10px';
+                    }
+                    if (mmlNodes.mstyle && mmlNodes.mstyle.MmlMstyle && mmlNodes.mstyle.MmlMstyle.defaults) {
+                        mmlNodes.mstyle.MmlMstyle.defaults.scriptminsize = '10px';
+                    }
+                }
                 const adaptor = window.MathJax.startup.adaptor;
                 if (adaptor && typeof adaptor.setAttribute === 'function') {
                     const origSetAttribute = adaptor.setAttribute.bind(adaptor);

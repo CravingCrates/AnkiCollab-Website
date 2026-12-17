@@ -73,9 +73,163 @@ window.FieldEditPanel = (function() {
             ['unorderedList', 'orderedList'],
             ['horizontalRule'],
             ['removeformat'],
+            ['mathjaxInline', 'mathjaxDisplay'],
             ['fullscreen'],
         ],
     };
+
+    /**
+     * Computes wrapped/converted MathJax text and target caret offset for a selection.
+     * @param {string} selectedText
+     * @param {boolean} display - true for centered \[...\], false for inline \(...\)
+     * @returns {{ text: string, caretOffset: number }}
+     */
+    function formatMathJaxInsertion(selectedText, display) {
+        const open = display ? '\\[' : '\\(';
+        const close = display ? '\\]' : '\\)';
+        const otherOpen = display ? '\\(' : '\\[';
+        const otherClose = display ? '\\)' : '\\]';
+
+        if (typeof selectedText !== 'string' || !selectedText.trim()) {
+            return { text: open + close, caretOffset: open.length };
+        }
+
+        const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(selectedText);
+        const leading = match ? match[1] : '';
+        const trimmed = match ? match[2] : selectedText.trim();
+        const trailing = match ? match[3] : '';
+
+        if (trimmed.length >= open.length + close.length && trimmed.startsWith(open) && trimmed.endsWith(close)) {
+            return { text: selectedText, caretOffset: selectedText.length };
+        }
+
+        if (trimmed.length >= otherOpen.length + otherClose.length && trimmed.startsWith(otherOpen) && trimmed.endsWith(otherClose)) {
+            const inner = trimmed.slice(otherOpen.length, trimmed.length - otherClose.length);
+            const text = leading + open + inner + close + trailing;
+            return { text, caretOffset: leading.length + open.length + inner.length + close.length };
+        }
+
+        const text = leading + open + trimmed + close + trailing;
+        return { text, caretOffset: leading.length + open.length + trimmed.length + close.length };
+    }
+
+    /**
+     * Inserts or wraps an inline (\(...\)) or centered (\[...\]) MathJax expression
+     * at the current selection inside the given field editor.
+     * @param {jQuery} $editor
+     * @param {boolean} display
+     * @returns {boolean}
+     */
+    function insertMathJaxField($editor, display) {
+        const instance = $editor.data('trumbowyg');
+        const editorEl = (instance && instance.$ed && instance.$ed[0]) || $editor[0];
+        if (!editorEl) return false;
+
+        const doc = editorEl.ownerDocument || document;
+        const win = doc.defaultView || window;
+        const sel = typeof win.getSelection === 'function' ? win.getSelection() : null;
+
+        let range = null;
+        if (sel && sel.rangeCount > 0) {
+            const candidate = sel.getRangeAt(0);
+            const ancestor = candidate && candidate.commonAncestorContainer;
+            if (ancestor && (ancestor === editorEl || (typeof editorEl.contains === 'function' && editorEl.contains(ancestor)))) {
+                range = candidate;
+            }
+        }
+
+        const selectedText = range ? String(range.toString()) : '';
+        const { text, caretOffset } = formatMathJaxInsertion(selectedText, Boolean(display));
+
+        const setCollapsedCaret = (node, offset) => {
+            if (!sel || typeof doc.createRange !== 'function') return;
+            try {
+                const caretRange = doc.createRange();
+                caretRange.setStart(node, offset);
+                caretRange.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(caretRange);
+            } catch (_) {
+                // Ignore selection placement errors in non-interactive environments
+            }
+        };
+
+        if (range) {
+            let insertedViaExec = false;
+            if (typeof doc.execCommand === 'function') {
+                try {
+                    insertedViaExec = Boolean(doc.execCommand('insertText', false, text));
+                } catch (_) {
+                    insertedViaExec = false;
+                }
+            }
+
+            if (insertedViaExec) {
+                if (caretOffset < text.length && sel && sel.anchorNode && sel.anchorNode.nodeType === Node.TEXT_NODE) {
+                    const back = text.length - caretOffset;
+                    if (sel.anchorOffset >= back) {
+                        setCollapsedCaret(sel.anchorNode, sel.anchorOffset - back);
+                    }
+                }
+            } else {
+                range.deleteContents();
+                const textNode = doc.createTextNode(text);
+                range.insertNode(textNode);
+                setCollapsedCaret(textNode, caretOffset);
+            }
+        } else {
+            const textNode = doc.createTextNode(text);
+            editorEl.appendChild(textNode);
+            setCollapsedCaret(textNode, caretOffset);
+        }
+
+        if (instance && typeof instance.syncCode === 'function') {
+            instance.syncCode();
+        }
+        if (instance && typeof instance.syncTextarea === 'function') {
+            instance.syncTextarea();
+        }
+
+        $editor.trigger('tbwchange');
+        const pos = $editor.data('position');
+        if (pos !== undefined) {
+            updateMathJaxPreview(pos);
+        }
+        return true;
+    }
+
+    /**
+     * Builds per-editor Trumbowyg options with MathJax toolbar buttons bound to $editor.
+     * @param {jQuery} $editor
+     * @returns {Object}
+     */
+    function buildTrumbowygOptions($editor) {
+        return {
+            ...TRUMBOWYG_OPTIONS,
+            btnsDef: {
+                ...TRUMBOWYG_OPTIONS.btnsDef,
+                mathjaxInline: {
+                    fn() {
+                        insertMathJaxField($editor, false);
+                    },
+                    title: 'Insert inline MathJax (\\(...\\))',
+                    text: '\\(x\\)',
+                    hasIcon: false,
+                    class: 'trumbowyg-mathjax-btn',
+                },
+                mathjaxDisplay: {
+                    fn() {
+                        insertMathJaxField($editor, true);
+                    },
+                    title: 'Insert centered MathJax (\\[...\\])',
+                    text: '\\[x\\]',
+                    hasIcon: false,
+                    class: 'trumbowyg-mathjax-btn',
+                },
+            },
+            btns: TRUMBOWYG_OPTIONS.btns.map((group) => group.slice()),
+        };
+    }
 
     // --- Public API ---
 
@@ -492,6 +646,10 @@ window.FieldEditPanel = (function() {
                             <div class="mathjax-editor-preview-header">
                                 <i class="fa-solid fa-square-root-variable" aria-hidden="true"></i>
                                 <span>MathJax Preview</span>
+                                <button type="button" class="mathjax-preview-expand-btn" title="Open MathJax preview in larger view" aria-label="Expand MathJax preview">
+                                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                                    <span>Expand</span>
+                                </button>
                             </div>
                             <div class="mathjax-editor-preview-body note-content-display"></div>
                         </div>
@@ -561,7 +719,12 @@ window.FieldEditPanel = (function() {
             if (activePanel) close(activePanel.noteId);
         });
         $(document).off('keydown.fieldEditPanelDrawer').on('keydown.fieldEditPanelDrawer', (event) => {
-            if (event.key === 'Escape' && activePanel && !$(event.target).closest('.trumbowyg-modal').length) {
+            if (
+                event.key === 'Escape' &&
+                activePanel &&
+                !$(event.target).closest('.trumbowyg-modal, dialog[open]').length &&
+                !document.querySelector('dialog[open]')
+            ) {
                 close(activePanel.noteId);
             }
         });
@@ -693,17 +856,22 @@ window.FieldEditPanel = (function() {
     function attachTrumbowyg($editor) {
         return new Promise((resolve, reject) => {
             try {
-                $editor.trumbowyg(TRUMBOWYG_OPTIONS).on('tbwinit', () => {
+                $editor.trumbowyg(buildTrumbowygOptions($editor)).on('tbwinit', () => {
                     installEnterKeyHandler($editor);
                     installParagraphCleanup($editor);
                     const cleanupBaseline = $editor.data('paragraph-cleanup-baseline') || '';
                     $editor.data('initial-normalized-content', getNormalizedEditorContent($editor, cleanupBaseline));
-                    // Accessibility: add ARIA attributes to contenteditable area
+                    // Accessibility: add ARIA attributes to contenteditable area and custom MathJax buttons
                     var fieldName = $editor.attr('data-field-name') || $editor.attr('id') || 'Field';
-                    $editor.closest('.trumbowyg-box').find('.trumbowyg-editor')
+                    var $box = $editor.closest('.trumbowyg-box');
+                    $box.find('.trumbowyg-editor')
                         .attr('role', 'textbox')
                         .attr('aria-multiline', 'true')
                         .attr('aria-label', fieldName + ' editor');
+                    $box.find('.trumbowyg-mathjaxInline-button')
+                        .attr('aria-label', 'Insert inline MathJax');
+                    $box.find('.trumbowyg-mathjaxDisplay-button')
+                        .attr('aria-label', 'Insert centered MathJax');
 
                     var pos = $editor.data('position');
                     $editor.off('.mathjaxPreview').on('tbwchange.mathjaxPreview tbwpaste.mathjaxPreview input.mathjaxPreview', function() {
@@ -1324,6 +1492,15 @@ window.FieldEditPanel = (function() {
         e.preventDefault();
         const noteId = $(this).data('note-id');
         close(noteId);
+    });
+
+    $(document).on('click', '.mathjax-preview-expand-btn', function(e) {
+        e.preventDefault();
+        const previewEl = this.closest ? this.closest('.mathjax-editor-preview') : null;
+        const previewBody = previewEl ? previewEl.querySelector('.mathjax-editor-preview-body') : null;
+        if (previewBody && window.MathJaxEngine && typeof window.MathJaxEngine.openZoomForContainer === 'function') {
+            window.MathJaxEngine.openZoomForContainer(previewBody);
+        }
     });
 
     // --- Public Interface ---

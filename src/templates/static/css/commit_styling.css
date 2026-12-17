@@ -3446,6 +3446,17 @@ li.diff-highlight-del {
   min-height: 36px;
 }
 
+.edit-field-item .trumbowyg-button-pane button.trumbowyg-mathjax-btn {
+  width: auto;
+  min-width: 35px;
+  padding: 0 7px !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 33px;
+  color: var(--ac-ink-primary, #1e293b);
+}
+
 .edit-field-item.inherited .trumbowyg-box,
 .edit-field-item.inherited .trumbowyg-editor {
   background: #f3f4f6;
@@ -3629,6 +3640,7 @@ li.diff-highlight-del {
 
 .mathjax-rendered {
   line-height: normal;
+  font-size: 1.15em;
 }
 
 .mathjax-rendered.mathjax-inline {
@@ -3640,16 +3652,34 @@ li.diff-highlight-del {
 .mathjax-rendered.mathjax-display {
   display: block;
   text-align: center;
+  font-size: 1.2em;
   margin: 0.65em 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   max-width: 100%;
-  padding: 2px 0;
+  padding: 6px 2px;
 }
 
 .mathjax-rendered svg {
-  max-width: 100%;
-  height: auto;
+  max-width: none;
+  overflow: visible;
   vertical-align: middle;
+}
+
+.mathjax-rendered.mathjax-zoomable {
+  cursor: zoom-in;
+  border-radius: 4px;
+  transition: outline-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mathjax-rendered.mathjax-zoomable:hover {
+  outline: 1.5px solid var(--ac-accent, #006699);
+  outline-offset: 2px;
+}
+
+.mathjax-rendered.mathjax-zoomable:focus-visible {
+  outline: 2px solid var(--ac-focus-ring, #0e4cfd);
+  outline-offset: 2px;
 }
 
 .mathjax-rendered.mathjax-error {
@@ -3774,8 +3804,272 @@ ins[data-diff] .mathjax-rendered,
   border: 1px solid var(--ac-line-hairline, #e2e8f0);
   border-radius: 8px;
   padding: 10px 12px;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.6;
   color: var(--ac-ink-primary, #1e293b);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.mathjax-preview-expand-btn {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--ac-line-hairline, #e2e8f0);
+  background: var(--ac-surface, #ffffff);
+  color: var(--ac-ink-secondary, #52606d);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mathjax-preview-expand-btn:hover {
+  background: var(--ac-accent-soft, rgba(0, 102, 153, 0.09));
+  border-color: var(--ac-accent, #006699);
+  color: var(--ac-accent, #006699);
+}
+
+.mathjax-preview-expand-btn:focus-visible {
+  outline: 2px solid var(--ac-focus-ring, #0e4cfd);
+  outline-offset: 2px;
+}
+
+/* Native <dialog> MathJax Formula Zoom Inspector */
+dialog.mathjax-zoom-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(920px, 94dvw);
+  max-width: 94dvw;
+  max-height: 88dvh;
+  border: 1px solid var(--ac-line-hairline, #e2e8f0);
+  border-radius: 12px;
+  background: var(--ac-surface, #ffffff);
+  color: var(--ac-ink-primary, #1e293b);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.32);
+  overflow: hidden;
+}
+
+dialog.mathjax-zoom-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.mathjax-zoom-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.mathjax-zoom-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.mathjax-zoom-surface {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 88dvh;
+  width: 100%;
+}
+
+.mathjax-zoom-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ac-line-hairline, #e2e8f0);
+  background: var(--ac-surface, #ffffff);
+  flex-shrink: 0;
+}
+
+.mathjax-zoom-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--ac-ink-primary, #1e293b);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mathjax-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+.mathjax-zoom-btn,
+.mathjax-zoom-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ac-line-hairline, #e2e8f0);
+  background: var(--ac-surface-subtle, #f8fafc);
+  color: var(--ac-ink-primary, #1e293b);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mathjax-zoom-btn:hover:not(:disabled),
+.mathjax-zoom-close-btn:hover {
+  background: var(--ac-accent-soft, rgba(0, 102, 153, 0.09));
+  border-color: var(--ac-accent, #006699);
+  color: var(--ac-accent, #006699);
+}
+
+.mathjax-zoom-btn:focus-visible,
+.mathjax-zoom-close-btn:focus-visible {
+  outline: 2px solid var(--ac-focus-ring, #0e4cfd);
+  outline-offset: 2px;
+}
+
+.mathjax-zoom-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mathjax-zoom-level {
+  min-width: 46px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ac-ink-secondary, #52606d);
+}
+
+.mathjax-zoom-close-form {
+  margin: 0;
+  display: inline-flex;
+}
+
+.mathjax-zoom-stage {
+  flex: 1 1 auto;
+  min-height: 180px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  padding: 28px 24px;
+  background: var(--ac-surface-subtle, #f8fafc);
+}
+
+.mathjax-zoom-stage[data-zoom="100"] { font-size: 16px; }
+.mathjax-zoom-stage[data-zoom="125"] { font-size: 20px; }
+.mathjax-zoom-stage[data-zoom="150"] { font-size: 24px; }
+.mathjax-zoom-stage[data-zoom="175"] { font-size: 28px; }
+.mathjax-zoom-stage[data-zoom="200"] { font-size: 32px; }
+.mathjax-zoom-stage[data-zoom="250"] { font-size: 40px; }
+.mathjax-zoom-stage[data-zoom="300"] { font-size: 48px; }
+
+.mathjax-zoom-content {
+  margin: auto;
+  flex-shrink: 0;
+  color: var(--ac-ink-primary, #1e293b);
+}
+
+.mathjax-zoom-content .mathjax-rendered {
+  font-size: 1em;
+  cursor: default;
+  outline: none;
+}
+
+.mathjax-zoom-content.mathjax-zoom-content--block {
+  min-width: 100%;
+  width: max-content;
+  line-height: 1.65;
+}
+
+.mathjax-zoom-content.mathjax-zoom-diff-del {
+  background: var(--ac-math-diff-del-bg, #fecaca);
+  color: var(--ac-math-diff-del-ink, #991b1b);
+  border: 1px solid var(--ac-math-diff-del-border, #f87171);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.mathjax-zoom-content.mathjax-zoom-diff-ins {
+  background: var(--ac-math-diff-ins-bg, #bbf7d0);
+  color: var(--ac-math-diff-ins-ink, #166534);
+  border: 1px solid var(--ac-math-diff-ins-border, #4ade80);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.mathjax-zoom-source {
+  border-top: 1px solid var(--ac-line-hairline, #e2e8f0);
+  padding: 10px 16px;
+  background: var(--ac-surface, #ffffff);
+  font-size: 12px;
+  color: var(--ac-ink-secondary, #52606d);
+  flex-shrink: 0;
+}
+
+.mathjax-zoom-source summary {
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+
+.mathjax-zoom-raw {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--ac-surface-subtle, #f8fafc);
+  border: 1px solid var(--ac-line-hairline, #e2e8f0);
+  overflow-x: auto;
+  max-height: 120px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ac-ink-primary, #1e293b);
+}
+
+@media (forced-colors: active) {
+  .mathjax-rendered.mathjax-zoomable:hover,
+  .mathjax-rendered.mathjax-zoomable:focus-visible {
+    outline: 2px solid Highlight;
+  }
+
+  dialog.mathjax-zoom-dialog {
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid ButtonText;
+  }
+
+  .mathjax-zoom-content.mathjax-zoom-diff-del {
+    background: Canvas;
+    color: CanvasText;
+    border-color: GrayText;
+    border-style: dashed;
+  }
+
+  .mathjax-zoom-content.mathjax-zoom-diff-ins {
+    background: Canvas;
+    color: CanvasText;
+    border-color: Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mathjax-rendered.mathjax-zoomable,
+  .mathjax-preview-expand-btn,
+  .mathjax-zoom-btn,
+  .mathjax-zoom-close-btn {
+    transition: none;
+  }
 }

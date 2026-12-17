@@ -72,6 +72,11 @@ window.MathJaxEngine = (function () {
     const pendingRequests = new Map();
     const svgCache = new Map();
     const rawFragmentStore = new WeakMap();
+    const renderedResultStore = new WeakMap();
+    const ZOOM_LEVELS = [100, 125, 150, 175, 200, 250, 300];
+    const DEFAULT_ZOOM = 150;
+    let zoomDialog = null;
+    let currentZoomLevel = DEFAULT_ZOOM;
 
     // Sweep legacy persistent localStorage key if previously set.
     try {
@@ -116,6 +121,7 @@ window.MathJaxEngine = (function () {
         if (nextState) {
             renderAll(document);
         } else {
+            closeZoomDialog();
             restoreAll(document);
         }
 
@@ -1049,18 +1055,7 @@ window.MathJaxEngine = (function () {
         }
     }
 
-    function applySvgResult(spanEl, result) {
-        if (!spanEl || !spanEl.isConnected) return;
-        if (!result || !result.ok || !result.svgEl) {
-            spanEl.classList.add('mathjax-error');
-            if (result && result.error) {
-                spanEl.setAttribute('title', String(result.error));
-            }
-            return;
-        }
-        spanEl.textContent = '';
-        spanEl.classList.remove('mathjax-error');
-        spanEl.removeAttribute('title');
+    function buildSvgElement(result) {
         const clonedSvg = result.svgEl.cloneNode(true);
         if (Array.isArray(result.styleBindings)) {
             for (let b = 0; b < result.styleBindings.length; b++) {
@@ -1076,7 +1071,383 @@ window.MathJaxEngine = (function () {
                 }
             }
         }
-        spanEl.appendChild(clonedSvg);
+        return clonedSvg;
+    }
+
+    function clearZoomAttributes(spanEl) {
+        spanEl.classList.remove('mathjax-zoomable');
+        spanEl.removeAttribute('tabindex');
+        spanEl.removeAttribute('role');
+        spanEl.removeAttribute('aria-label');
+    }
+
+    function applySvgResult(spanEl, result) {
+        if (!spanEl || !spanEl.isConnected) return;
+        if (!result || !result.ok || !result.svgEl) {
+            renderedResultStore.delete(spanEl);
+            clearZoomAttributes(spanEl);
+            spanEl.classList.add('mathjax-error');
+            if (result && result.error) {
+                spanEl.setAttribute('title', String(result.error));
+            }
+            return;
+        }
+        spanEl.textContent = '';
+        spanEl.classList.remove('mathjax-error');
+        spanEl.removeAttribute('title');
+        renderedResultStore.set(spanEl, result);
+        spanEl.appendChild(buildSvgElement(result));
+
+        const insideInteractive = typeof spanEl.closest === 'function' && Boolean(spanEl.closest('a[href], button'));
+        if (!insideInteractive) {
+            spanEl.classList.add('mathjax-zoomable');
+            spanEl.setAttribute('tabindex', '0');
+            spanEl.setAttribute('role', 'button');
+            spanEl.setAttribute('aria-label', 'Inspect formula in larger view');
+            spanEl.setAttribute('title', 'Click to inspect formula');
+        } else {
+            clearZoomAttributes(spanEl);
+        }
+    }
+
+    function setZoomLevel(level) {
+        if (!zoomDialog) return;
+        let resolved = DEFAULT_ZOOM;
+        for (let i = 0; i < ZOOM_LEVELS.length; i++) {
+            if (ZOOM_LEVELS[i] === level) {
+                resolved = level;
+                break;
+            }
+        }
+        currentZoomLevel = resolved;
+        const stage = zoomDialog.querySelector('.mathjax-zoom-stage');
+        const label = zoomDialog.querySelector('.mathjax-zoom-level');
+        const outBtn = zoomDialog.querySelector('[data-zoom-action="out"]');
+        const inBtn = zoomDialog.querySelector('[data-zoom-action="in"]');
+        if (stage) {
+            stage.setAttribute('data-zoom', String(resolved));
+        }
+        if (label) {
+            label.textContent = resolved + '%';
+        }
+        if (outBtn) {
+            outBtn.disabled = resolved <= ZOOM_LEVELS[0];
+        }
+        if (inBtn) {
+            inBtn.disabled = resolved >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+        }
+    }
+
+    function stepZoom(delta) {
+        const idx = ZOOM_LEVELS.indexOf(currentZoomLevel);
+        const currentIdx = idx === -1 ? ZOOM_LEVELS.indexOf(DEFAULT_ZOOM) : idx;
+        const nextIdx = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, currentIdx + delta));
+        setZoomLevel(ZOOM_LEVELS[nextIdx]);
+    }
+
+    function closeZoomDialog() {
+        if (zoomDialog && zoomDialog.open && typeof zoomDialog.close === 'function') {
+            zoomDialog.close();
+        }
+    }
+
+    function ensureZoomDialog() {
+        if (zoomDialog && zoomDialog.isConnected) {
+            return zoomDialog;
+        }
+        if (!document.body) {
+            return null;
+        }
+
+        const dialog = document.createElement('dialog');
+        dialog.className = 'mathjax-zoom-dialog';
+        dialog.setAttribute('closedby', 'any');
+        dialog.setAttribute('aria-labelledby', 'mathjax-zoom-title');
+
+        const surface = document.createElement('div');
+        surface.className = 'mathjax-zoom-surface';
+
+        const header = document.createElement('header');
+        header.className = 'mathjax-zoom-header';
+
+        const title = document.createElement('h1');
+        title.className = 'mathjax-zoom-title';
+        title.id = 'mathjax-zoom-title';
+        title.textContent = 'Formula Preview';
+
+        const controls = document.createElement('div');
+        controls.className = 'mathjax-zoom-controls';
+        controls.setAttribute('role', 'group');
+        controls.setAttribute('aria-label', 'Zoom controls');
+
+        const outBtn = document.createElement('button');
+        outBtn.type = 'button';
+        outBtn.className = 'mathjax-zoom-btn';
+        outBtn.setAttribute('data-zoom-action', 'out');
+        outBtn.setAttribute('aria-label', 'Zoom out');
+        outBtn.setAttribute('title', 'Zoom out (-)');
+        outBtn.textContent = '\u2212';
+
+        const levelLabel = document.createElement('span');
+        levelLabel.className = 'mathjax-zoom-level';
+        levelLabel.setAttribute('aria-live', 'polite');
+        levelLabel.textContent = DEFAULT_ZOOM + '%';
+
+        const inBtn = document.createElement('button');
+        inBtn.type = 'button';
+        inBtn.className = 'mathjax-zoom-btn';
+        inBtn.setAttribute('data-zoom-action', 'in');
+        inBtn.setAttribute('aria-label', 'Zoom in');
+        inBtn.setAttribute('title', 'Zoom in (+)');
+        inBtn.textContent = '+';
+
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'mathjax-zoom-btn mathjax-zoom-reset-btn';
+        resetBtn.setAttribute('data-zoom-action', 'reset');
+        resetBtn.setAttribute('title', 'Reset zoom (0)');
+        resetBtn.textContent = 'Reset';
+
+        controls.appendChild(outBtn);
+        controls.appendChild(levelLabel);
+        controls.appendChild(inBtn);
+        controls.appendChild(resetBtn);
+
+        const closeForm = document.createElement('form');
+        closeForm.setAttribute('method', 'dialog');
+        closeForm.className = 'mathjax-zoom-close-form';
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'submit';
+        closeBtn.className = 'mathjax-zoom-close-btn';
+        closeBtn.setAttribute('aria-label', 'Close formula preview');
+        closeBtn.setAttribute('title', 'Close (Esc)');
+        closeBtn.setAttribute('autofocus', '');
+        const closeIcon = document.createElement('i');
+        closeIcon.className = 'fa-solid fa-xmark';
+        closeIcon.setAttribute('aria-hidden', 'true');
+        closeBtn.appendChild(closeIcon);
+        closeForm.appendChild(closeBtn);
+
+        header.appendChild(title);
+        header.appendChild(controls);
+        header.appendChild(closeForm);
+
+        const stage = document.createElement('div');
+        stage.className = 'mathjax-zoom-stage';
+        stage.setAttribute('data-zoom', String(DEFAULT_ZOOM));
+
+        const content = document.createElement('div');
+        content.className = 'mathjax-zoom-content';
+        stage.appendChild(content);
+
+        const sourceDetails = document.createElement('details');
+        sourceDetails.className = 'mathjax-zoom-source';
+        sourceDetails.hidden = true;
+
+        const sourceSummary = document.createElement('summary');
+        sourceSummary.textContent = 'Raw TeX';
+
+        const sourcePre = document.createElement('pre');
+        sourcePre.className = 'mathjax-zoom-raw';
+        const sourceCode = document.createElement('code');
+        sourcePre.appendChild(sourceCode);
+
+        sourceDetails.appendChild(sourceSummary);
+        sourceDetails.appendChild(sourcePre);
+
+        surface.appendChild(header);
+        surface.appendChild(stage);
+        surface.appendChild(sourceDetails);
+        dialog.appendChild(surface);
+
+        controls.addEventListener('click', function (event) {
+            const btn = event.target && event.target.closest ? event.target.closest('[data-zoom-action]') : null;
+            if (!btn) return;
+            const action = btn.getAttribute('data-zoom-action');
+            if (action === 'in') {
+                stepZoom(1);
+            } else if (action === 'out') {
+                stepZoom(-1);
+            } else if (action === 'reset') {
+                setZoomLevel(DEFAULT_ZOOM);
+            }
+        });
+
+        dialog.addEventListener('keydown', function (event) {
+            if (!dialog.open || event.ctrlKey || event.metaKey || event.altKey) return;
+            if (event.key === '+' || event.key === '=') {
+                event.preventDefault();
+                stepZoom(1);
+            } else if (event.key === '-' || event.key === '_') {
+                event.preventDefault();
+                stepZoom(-1);
+            } else if (event.key === '0') {
+                event.preventDefault();
+                setZoomLevel(DEFAULT_ZOOM);
+            }
+        });
+
+        dialog.addEventListener('close', function () {
+            dialog.returnValue = '';
+            content.textContent = '';
+            content.className = 'mathjax-zoom-content';
+            sourceCode.textContent = '';
+            sourceDetails.open = false;
+            sourceDetails.hidden = true;
+        });
+
+        // Light-dismiss fallback for browsers without native dialog closedby support.
+        if (typeof HTMLDialogElement === 'undefined' || !('closedBy' in HTMLDialogElement.prototype)) {
+            let pressedOutside = false;
+            const isOutsideDialog = function (evt) {
+                if (typeof dialog.getBoundingClientRect !== 'function') return false;
+                const rect = dialog.getBoundingClientRect();
+                return (
+                    evt.clientX < rect.left ||
+                    evt.clientX > rect.right ||
+                    evt.clientY < rect.top ||
+                    evt.clientY > rect.bottom
+                );
+            };
+            dialog.addEventListener('pointerdown', function (evt) {
+                pressedOutside = isOutsideDialog(evt);
+            });
+            dialog.addEventListener('pointerup', function (evt) {
+                if (pressedOutside && isOutsideDialog(evt) && dialog.open) {
+                    dialog.close();
+                }
+                pressedOutside = false;
+            });
+        }
+
+        document.body.appendChild(dialog);
+        zoomDialog = dialog;
+        setZoomLevel(DEFAULT_ZOOM);
+        return dialog;
+    }
+
+    function openZoomForSpan(spanEl) {
+        if (!spanEl || !spanEl.classList || !spanEl.classList.contains('mathjax-rendered') || spanEl.classList.contains('mathjax-error')) {
+            return false;
+        }
+        const result = renderedResultStore.get(spanEl);
+        if (!result || !result.ok || !result.svgEl) {
+            return false;
+        }
+        const dialog = ensureZoomDialog();
+        if (!dialog || typeof dialog.showModal !== 'function') {
+            return false;
+        }
+
+        const title = dialog.querySelector('.mathjax-zoom-title');
+        const content = dialog.querySelector('.mathjax-zoom-content');
+        const sourceDetails = dialog.querySelector('.mathjax-zoom-source');
+        const sourceCode = dialog.querySelector('.mathjax-zoom-raw code');
+        if (!content) return false;
+
+        if (title) {
+            title.textContent = 'Formula Preview';
+        }
+        content.textContent = '';
+        content.className = 'mathjax-zoom-content';
+
+        if (typeof spanEl.closest === 'function') {
+            if (spanEl.closest('del[data-diff], .diff-highlight-del')) {
+                content.classList.add('mathjax-zoom-diff-del');
+            } else if (spanEl.closest('ins[data-diff], .diff-highlight-ins')) {
+                content.classList.add('mathjax-zoom-diff-ins');
+            }
+        }
+
+        const isDisplay = spanEl.classList.contains('mathjax-display');
+        const wrapper = document.createElement('span');
+        wrapper.className = 'mathjax-rendered ' + (isDisplay ? 'mathjax-display' : 'mathjax-inline');
+        wrapper.appendChild(buildSvgElement(result));
+        content.appendChild(wrapper);
+
+        const rawAttr = spanEl.getAttribute('data-mathjax-raw') || '';
+        const rawDisplayText = rawAttr.split(BR_SENTINEL).join('\n');
+        if (sourceDetails && sourceCode) {
+            sourceCode.textContent = rawDisplayText;
+            sourceDetails.open = false;
+            sourceDetails.hidden = !rawDisplayText;
+        }
+
+        setZoomLevel(DEFAULT_ZOOM);
+        if (!dialog.open) {
+            dialog.showModal();
+        }
+        return true;
+    }
+
+    function openZoomForContainer(containerEl) {
+        if (!containerEl || containerEl.nodeType !== Node.ELEMENT_NODE) {
+            return false;
+        }
+        const dialog = ensureZoomDialog();
+        if (!dialog || typeof dialog.showModal !== 'function') {
+            return false;
+        }
+
+        const title = dialog.querySelector('.mathjax-zoom-title');
+        const content = dialog.querySelector('.mathjax-zoom-content');
+        const sourceDetails = dialog.querySelector('.mathjax-zoom-source');
+        const sourceCode = dialog.querySelector('.mathjax-zoom-raw code');
+        if (!content) return false;
+
+        if (title) {
+            title.textContent = 'MathJax Preview';
+        }
+        content.textContent = '';
+        content.className = 'mathjax-zoom-content mathjax-zoom-content--block';
+
+        const clonedBlock = document.createElement('div');
+        clonedBlock.className = 'mathjax-zoom-preview-block';
+        const origSpans = typeof containerEl.querySelectorAll === 'function'
+            ? Array.from(containerEl.querySelectorAll('.mathjax-rendered'))
+            : [];
+
+        for (let child = containerEl.firstChild; child; child = child.nextSibling) {
+            clonedBlock.appendChild(child.cloneNode(true));
+        }
+
+        if (typeof clonedBlock.querySelectorAll === 'function') {
+            const strayStyledSvgs = clonedBlock.querySelectorAll('svg[style], svg [style]');
+            for (let s = 0; s < strayStyledSvgs.length; s++) {
+                strayStyledSvgs[s].removeAttribute('style');
+            }
+        }
+
+        const clonedSpans = typeof clonedBlock.querySelectorAll === 'function'
+            ? Array.from(clonedBlock.querySelectorAll('.mathjax-rendered'))
+            : [];
+
+        for (let i = 0; i < clonedSpans.length; i++) {
+            const clonedSpan = clonedSpans[i];
+            clearZoomAttributes(clonedSpan);
+            clonedSpan.removeAttribute('title');
+            const origSpan = origSpans[i];
+            const result = origSpan ? renderedResultStore.get(origSpan) : null;
+            if (result && result.ok && result.svgEl) {
+                clonedSpan.textContent = '';
+                clonedSpan.appendChild(buildSvgElement(result));
+            }
+        }
+
+        content.appendChild(clonedBlock);
+
+        if (sourceDetails && sourceCode) {
+            sourceCode.textContent = '';
+            sourceDetails.open = false;
+            sourceDetails.hidden = true;
+        }
+
+        setZoomLevel(DEFAULT_ZOOM);
+        if (!dialog.open) {
+            dialog.showModal();
+        }
+        return true;
     }
 
     /**
@@ -1250,18 +1621,51 @@ window.MathJaxEngine = (function () {
     }
 
     function restoreAll(rootEl) {
+        closeZoomDialog();
         restoreInElement(rootEl || document);
     }
 
-    // Wire up delegated toggle click handler and initial state on DOMContentLoaded
+    function hasActiveTextSelection() {
+        if (typeof window.getSelection !== 'function') return false;
+        const sel = window.getSelection();
+        return Boolean(sel && String(sel).trim().length > 0);
+    }
+
+    // Wire up delegated toggle click handler, formula zoom handlers, and initial state on DOMContentLoaded
     document.addEventListener('DOMContentLoaded', function () {
         updateToggleButtons(isEnabled());
 
         document.addEventListener('click', function (event) {
-            const btn = event.target && event.target.closest ? event.target.closest('.mathjax-toggle-btn') : null;
-            if (!btn) return;
+            const target = event.target;
+            if (!target || typeof target.closest !== 'function') return;
+
+            const btn = target.closest('.mathjax-toggle-btn');
+            if (btn) {
+                event.preventDefault();
+                toggle();
+                return;
+            }
+
+            if (target.closest('dialog.mathjax-zoom-dialog')) return;
+            const zoomSpan = target.closest('.mathjax-rendered.mathjax-zoomable');
+            if (!zoomSpan) return;
+            if (target.closest('a[href], button')) return;
+            if (hasActiveTextSelection()) return;
+
             event.preventDefault();
-            toggle();
+            openZoomForSpan(zoomSpan);
+        });
+
+        document.addEventListener('keydown', function (event) {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            const target = event.target;
+            if (!target || typeof target.closest !== 'function') return;
+            if (target.closest('dialog.mathjax-zoom-dialog')) return;
+            const zoomSpan = target.closest('.mathjax-rendered.mathjax-zoomable');
+            if (!zoomSpan || zoomSpan !== target) return;
+
+            event.preventDefault();
+            openZoomForSpan(zoomSpan);
         });
 
         if (isEnabled()) {
@@ -1281,6 +1685,8 @@ window.MathJaxEngine = (function () {
         renderAll: renderAll,
         restoreInElement: restoreInElement,
         restoreAll: restoreAll,
+        openZoomForSpan: openZoomForSpan,
+        openZoomForContainer: openZoomForContainer,
         updateToggleButtons: updateToggleButtons,
         updateToggleVisibility: updateToggleVisibility
     };
