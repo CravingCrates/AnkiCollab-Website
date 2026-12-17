@@ -83,7 +83,7 @@
 .reviews-field { padding: 10px 0; border-bottom: 1px solid var(--reviews-line); }
 .reviews-field:last-child { border-bottom: 0; }
 .reviews-field-name { margin-bottom: 7px; color: var(--reviews-muted); font-size: 12px; font-weight: 600; text-transform: capitalize; }
-.reviews-field-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; width: 100%; min-width: 0; box-sizing: border-box; }
+.reviews-field-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; width: 100%; min-width: 0; box-sizing: border-box; }
 .reviews-detail-body .original-side,
 .reviews-detail-body .suggestion-side { display: block; width: 100%; min-width: 0; padding: 0; background: transparent; }
 .reviews-detail-body .field-item { display: block; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; height:100%; }
