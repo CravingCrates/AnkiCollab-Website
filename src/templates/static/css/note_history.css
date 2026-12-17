@@ -1311,3 +1311,93 @@ body:has(.note-history-page),
         width: 100%;
     }
 }
+
+/* --- Upgraded Suggestion Edits & Denial Reason Callouts --- */
+.note-history-page .group-denial-banner {
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--ac-line-hairline);
+    background: var(--ac-surface-subtle);
+}
+
+.note-history-page .denial-reason-callout {
+    margin: 6px 0 8px;
+    padding: 8px 12px;
+    background: var(--ac-orig-box-bg);
+    border-left: 3px solid var(--ac-decline);
+    border-radius: 0 6px 6px 0;
+    font-size: 13px;
+    color: var(--ac-ink-primary);
+    overflow-wrap: anywhere;
+}
+
+.note-history-page .group-denial-banner .denial-reason-callout {
+    margin: 0;
+}
+
+.note-history-page .denial-reason-label {
+    font-weight: 600;
+    margin-right: 4px;
+}
+
+.note-history-page .note-status-badge.badge-silent,
+.note-history-page .event-type.event-type-edited,
+.note-history-page .tag-preview.edited {
+    color: #92400e;
+    background: #fffbeb;
+    border: 1px solid rgba(146, 64, 14, 0.26);
+}
+
+.note-history-page .actor-chip-link {
+    text-decoration: none;
+}
+
+.note-history-page .actor-chip-link:hover {
+    text-decoration: underline;
+}
+
+.note-history-page .history-empty-placeholder {
+    color: var(--ac-ink-tertiary);
+    font-style: italic;
+}
+
+.note-history-page .history-missing-image {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--ac-surface-muted);
+    border: 1px dashed var(--ac-line-strong);
+    color: var(--ac-ink-secondary);
+    vertical-align: middle;
+}
+
+.note-history-page .note-content-display img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 4px;
+}
+
+.note-history-page .note-content-display img.lazy-load-image {
+    max-width: 140px;
+    max-height: 90px;
+    cursor: pointer;
+}
+
+@media (prefers-color-scheme: dark) {
+    .note-history-page .note-status-badge.badge-silent,
+    .note-history-page .event-type.event-type-edited,
+    .note-history-page .tag-preview.edited {
+        color: #fde68a;
+        background: #38270a;
+        border-color: #6b4c14;
+    }
+
+    .note-history-page .history-missing-image {
+        background: var(--ac-surface-muted);
+        border-color: var(--ac-line-strong);
+        color: var(--ac-ink-secondary);
+    }
+}

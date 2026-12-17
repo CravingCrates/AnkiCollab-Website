@@ -1,11 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  {% set page_title = "Commit History" %}
+  {% set page_title = "Commit History #" ~ commit_id %}
   {% include "header_template.html" %}
   <link href="/static/css/commit_styling.css" rel="stylesheet">
   <link href="/static/css/commit_history.css" rel="stylesheet">
+  <script src="/static/js/html_diff_utils.js"></script>
+  <script src="/static/js/image_handling.js"></script>
+  <script src="/static/js/api_service.js"></script>
   <script src="/static/js/mathjax_engine.js"></script>
+  <script src="/static/js/history_render.js"></script>
   <script src="/static/js/commit_history.js"></script>
 </head>
 
@@ -18,11 +22,12 @@
     {% set total_changes = 0 %}
     {% for n in notes %}
       {% for e in n.events %}
-        {% if e.event_type == 'commit_approved_effect' %}
+        {% if e.event_type == 'commit_approved_effect' or e.event_type == 'note_created' or e.event_type == 'field_added' or e.event_type == 'field_updated' or e.event_type == 'field_removed' or e.event_type == 'tag_added' or e.event_type == 'tag_removed' or e.event_type == 'note_moved' or e.event_type == 'note_deleted' %}
           {% set_global has_approved_effect = true %}
-        {% elif e.event_type == 'commit_denied_effect' %}
+        {% elif e.event_type == 'commit_denied_effect' or e.event_type == 'note_denied' or e.event_type == 'field_change_denied' or e.event_type == 'tag_change_denied' or e.event_type == 'suggestion_denied' %}
           {% set_global has_denied_effect = true %}
-        {% elif e.event_type != 'commit_approved_effect' and e.event_type != 'commit_denied_effect' %}
+        {% endif %}
+        {% if e.event_type != 'commit_approved_effect' and e.event_type != 'commit_denied_effect' %}
           {% set_global total_changes = total_changes + 1 %}
         {% endif %}
       {% endfor %}
@@ -39,7 +44,12 @@
               </a>
               <span class="crumb-sep" aria-hidden="true">/</span>
               <h1 class="page-title">Commit Impact #{{ commit_id }}</h1>
-              {% if has_denied_effect %}
+              {% if (has_approved_effect and has_denied_effect) or ((has_approved_effect or has_denied_effect) and summary.is_pending) %}
+                <span class="note-status-badge badge-partial commit-status partial">
+                  <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
+                  Partially Reviewed
+                </span>
+              {% elif has_denied_effect %}
                 <span class="note-status-badge badge-removal commit-status denied">
                   <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                   Commit Declined
@@ -49,18 +59,41 @@
                   <i class="fa-solid fa-check" aria-hidden="true"></i>
                   Commit Accepted
                 </span>
+              {% elif summary.is_pending %}
+                <span class="note-status-badge badge-pending commit-status pending">
+                  <i class="fa-solid fa-clock" aria-hidden="true"></i>
+                  Pending Review
+                </span>
               {% endif %}
             </div>
             <div class="commit-meta" aria-label="Commit impact details">
+              <span class="meta-item">
+                <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                <span>{{ summary.deck_name }}</span>
+              </span>
+              <span class="meta-sep" aria-hidden="true">&middot;</span>
+              <span class="meta-item">
+                <i class="fa-solid fa-user" aria-hidden="true"></i>
+                <span>Submitted by @{{ summary.author_username }}</span>
+              </span>
+              {% if summary.submitted_at %}
+              <span class="meta-sep" aria-hidden="true">&middot;</span>
+              <span class="meta-item">{{ summary.submitted_at }}</span>
+              {% endif %}
+              <span class="meta-sep" aria-hidden="true">&middot;</span>
+              <span class="meta-item">{{ summary.rationale }}</span>
+              <span class="meta-sep" aria-hidden="true">&middot;</span>
               <span class="meta-item page-subtitle">
-                <i class="fa-regular fa-file-lines" aria-hidden="true"></i>
-                <span>Changes made across {{ notes|length }} note{% if notes|length != 1 %}s{% endif %} in this commit</span>
+                <span>{{ notes|length }} note{% if notes|length != 1 %}s{% endif %}</span>
               </span>
               {% if total_changes > 0 %}
               <span class="meta-sep" aria-hidden="true">&middot;</span>
               <span class="meta-item">{{ total_changes }} event{% if total_changes != 1 %}s{% endif %}</span>
               {% endif %}
             </div>
+            {% if summary.commit_info %}
+            <p class="commit-info-note">{{ summary.commit_info }}</p>
+            {% endif %}
           </div>
 
           <div class="commit-primary-actions" role="toolbar" aria-label="Commit impact actions">
@@ -68,6 +101,12 @@
               <i class="fa-solid fa-square-root-variable" aria-hidden="true"></i>
               <span>MathJax</span>
             </button>
+            {% if can_view_maintainer_audit and summary.deck_hash %}
+            <a href="/Contributions/{{ summary.deck_hash }}" class="commit-btn commit-btn-neutral">
+              <i class="fa-solid fa-chart-line" aria-hidden="true"></i>
+              <span>Contributions</span>
+            </a>
+            {% endif %}
             <a href="/commit/{{ commit_id }}" class="commit-btn commit-btn-neutral">
               <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
               <span>Open Commit</span>
@@ -77,19 +116,83 @@
       </div>
     </header>
 
+    {% if audit_entries | length > 0 %}
+    <section class="audit-trail-card note-card" aria-labelledby="audit-trail-heading">
+      <div class="note-header note-header-compact">
+        <div class="note-header-info">
+          <h2 id="audit-trail-heading" class="audit-trail-title">
+            <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
+            <span>{% if can_view_maintainer_audit %}Maintainer Review &amp; Edit Audit Trail{% else %}Review Decisions{% endif %}</span>
+          </h2>
+          <span class="note-meta-inline">{{ audit_entries | length }} action{% if audit_entries | length != 1 %}s{% endif %}</span>
+        </div>
+      </div>
+      <ul class="audit-entries-list" role="list">
+        {% for entry in audit_entries %}
+        <li class="audit-entry-row audit-tone-{{ entry.tone }}">
+          <div class="audit-entry-top">
+            <div class="audit-entry-badges">
+              <span class="note-status-badge {% if entry.tone == 'approved' %}badge-new{% elif entry.tone == 'denied' %}badge-removal{% elif entry.tone == 'edited' %}badge-edited{% else %}badge-pending{% endif %}">
+                {{ entry.label }}
+              </span>
+              {% if entry.silent %}
+              <span class="note-status-badge badge-silent">
+                <i class="fa-solid fa-eye-slash" aria-hidden="true"></i> Silent
+              </span>
+              {% endif %}
+              {% if entry.affected_notes > 0 %}
+              <span class="note-meta-inline">{{ entry.affected_notes }} note{% if entry.affected_notes != 1 %}s{% endif %}</span>
+              {% endif %}
+            </div>
+            <div class="event-meta">
+              {% if entry.actor_username %}
+                {% if can_view_maintainer_audit and summary.deck_hash and entry.actor_username_url %}
+                <a href="/Contributions/{{ summary.deck_hash }}/maintainer/{{ entry.actor_username_url }}" class="actor-chip actor-chip-link">
+                  <i class="fa-solid fa-user" aria-hidden="true"></i> @{{ entry.actor_username }}
+                </a>
+                {% else %}
+                <span class="actor-chip"><i class="fa-solid fa-user" aria-hidden="true"></i> @{{ entry.actor_username }}</span>
+                {% endif %}
+              {% endif %}
+              <span>{{ entry.created_at }}</span>
+            </div>
+          </div>
+          {% if entry.reason %}
+          <blockquote class="denial-reason-callout">
+            <span class="denial-reason-label">{% if entry.silent %}Silent denial reason:{% else %}Denial reason:{% endif %}</span>
+            <span>{{ entry.reason }}</span>
+          </blockquote>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    {% if events_truncated %}
+    <div class="alert alert-info mb-3" role="status">
+      <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
+      Showing the first 1,000 recorded events for this large commit. Open individual notes to view their complete history.
+    </div>
+    {% endif %}
+
     {% if notes|length == 0 %}
       <div class="commit-empty-state empty-state">
         <div class="commit-empty-icon empty-icon"><i class="fa-regular fa-file-lines" aria-hidden="true"></i></div>
         <h2 class="empty-title">No Changes Recorded</h2>
-        <p class="empty-description">This commit doesn't have any recorded changes yet.</p>
+        <p class="empty-description">This commit doesn't have any recorded note-level changes yet.</p>
       </div>
     {% else %}
       <div class="notes-grid notes-container">
         {% for n in notes %}
-          <div class="note-card {% if n.deleted %}note-card-removed{% elif n.field_added > 0 and n.min_version == 1 %}note-card-added{% endif %}">
+          <div class="note-card {% if n.deleted or n.denied %}note-card-removed{% elif n.field_added > 0 and n.min_version == 1 %}note-card-added{% endif %}" data-context-type="note" data-note-id="{{ n.note_id }}" data-note-exists="{{ n.note_exists }}">
             <div class="note-header note-header-compact">
               <div class="note-info note-header-info">
+                {% if n.note_exists %}
                 <a href="/review/{{ n.note_id }}" class="note-id-link note-id">#{{ n.note_id }}</a>
+                {% else %}
+                <span class="note-id-link note-id-orphan">Denied New Note{% if n.note_id > 0 %} #{{ n.note_id }}{% endif %}</span>
+                {% endif %}
                 <span class="version-range note-meta-inline">v{{ n.min_version }} &rarr; v{{ n.max_version }}</span>
 
                 <div class="changes-summary">
@@ -118,6 +221,16 @@
                       <span>&minus;{{ n.tag_removed }} tag{% if n.tag_removed != 1 %}s{% endif %}</span>
                     </div>
                   {% endif %}
+                  {% if n.suggestion_edited > 0 %}
+                    <div class="change-stat note-status-badge stat-edited">
+                      <span>{{ n.suggestion_edited }} suggestion edit{% if n.suggestion_edited != 1 %}s{% endif %}</span>
+                    </div>
+                  {% endif %}
+                  {% if n.denied_count > 0 %}
+                    <div class="change-stat note-status-badge stat-removed">
+                      <span>{{ n.denied_count }} denied</span>
+                    </div>
+                  {% endif %}
                   {% if n.moved %}
                     <div class="change-stat note-status-badge stat-moved">
                       <span>Moved</span>
@@ -132,6 +245,7 @@
               </div>
 
               <div class="note-actions note-header-actions" role="toolbar" aria-label="Actions for note #{{ n.note_id }}">
+                {% if n.note_exists %}
                 <a href="/review/{{ n.note_id }}" class="card-utility-btn action-button">
                   <i class="fa-solid fa-eye" aria-hidden="true"></i>
                   <span>Review</span>
@@ -140,20 +254,24 @@
                   <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
                   <span>History</span>
                 </a>
+                {% endif %}
                 <button type="button" class="card-utility-btn toggle-button toggle-events-btn" data-note-id="{{ n.note_id }}">Hide Details</button>
               </div>
             </div>
 
             <div id="events-{{ n.note_id }}" class="events-container events-visible">
               {% for e in n.events %}
-                {% if e.event_type != 'commit_approved_effect' %}
+                {% set skip_row = (e.event_type == 'commit_approved_effect') or (e.event_type == 'commit_denied_effect' and not e.denial_reason and not e.denial_silent) %}
+                {% if not skip_row %}
                   {% set event_class = '' %}
                   {% set status_badge = '' %}
-                  {% if 'added' in e.event_type %}
+                  {% if e.event_type == 'suggestion_field_edited' or e.event_type == 'suggestion_field_added' or e.event_type == 'suggestion_field_reverted' or e.event_type == 'suggestion_tag_added' %}
+                    {% set event_class = 'edited' %}
+                  {% elif 'added' in e.event_type or e.event_type == 'note_created' %}
                     {% set event_class = 'added' %}
                   {% elif 'updated' in e.event_type %}
                     {% set event_class = 'updated' %}
-                  {% elif 'removed' in e.event_type or 'deleted' in e.event_type %}
+                  {% elif 'removed' in e.event_type or 'deleted' in e.event_type or 'denied' in e.event_type %}
                     {% set event_class = 'removed' %}
                   {% endif %}
 
@@ -161,49 +279,75 @@
                     {% set status_badge = 'approved' %}
                   {% elif 'denied' in e.event_type %}
                     {% set status_badge = 'denied' %}
+                  {% elif event_class == 'edited' %}
+                    {% set status_badge = 'edited' %}
                   {% endif %}
 
                   <div class="event-item {{ event_class }}">
                     <div class="event-header">
                       <div class="event-header-start">
                         <span class="event-type">
-                          {{ e.event_type | replace(from='_', to=' ') | title }}
+                          {% if e.event_type == 'suggestion_field_edited' %}
+                            Edited Suggestion Field
+                          {% elif e.event_type == 'suggestion_field_added' %}
+                            Added Suggestion Field
+                          {% elif e.event_type == 'suggestion_field_reverted' %}
+                            Reverted Suggestion Field
+                          {% elif e.event_type == 'suggestion_tag_added' %}
+                            Added Tag Suggestion
+                          {% else %}
+                            {{ e.event_type | replace(from='_', to=' ') | title }}
+                          {% endif %}
                         </span>
                         {% if status_badge %}
-                          <span class="note-status-badge {% if status_badge == 'approved' %}badge-new{% else %}badge-removal{% endif %} commit-status {{ status_badge }} commit-status-inline">
+                          <span class="note-status-badge {% if status_badge == 'approved' %}badge-new{% elif status_badge == 'edited' %}badge-edited{% else %}badge-removal{% endif %} commit-status {{ status_badge }} commit-status-inline">
                             {% if status_badge == 'approved' %}
                               <i class="fa-solid fa-check" aria-hidden="true"></i> Approved
+                            {% elif status_badge == 'edited' %}
+                              <i class="fa-solid fa-pen" aria-hidden="true"></i> Maintainer Edit
                             {% else %}
                               <i class="fa-solid fa-xmark" aria-hidden="true"></i> Denied
                             {% endif %}
+                          </span>
+                        {% endif %}
+                        {% if e.denial_silent %}
+                          <span class="note-status-badge badge-silent commit-status-inline">
+                            <i class="fa-solid fa-eye-slash" aria-hidden="true"></i> Silent
                           </span>
                         {% endif %}
                       </div>
                       <span class="event-meta">
                         <span>v{{ e.version }} &middot; {{ e.created_at }}</span>
                         {% if e.actor_username is defined and e.actor_username %}
+                          {% if can_view_maintainer_audit and summary.deck_hash and e.actor_username_url %}
+                          <a href="/Contributions/{{ summary.deck_hash }}/maintainer/{{ e.actor_username_url }}" class="actor-chip actor-chip-link">
+                            <i class="fa-solid fa-user" aria-hidden="true"></i> @{{ e.actor_username }}
+                          </a>
+                          {% else %}
                           <span class="actor-chip"><i class="fa-solid fa-user" aria-hidden="true"></i> @{{ e.actor_username }}</span>
+                          {% endif %}
                         {% endif %}
                       </span>
                     </div>
 
-                  {% if e.rationale is defined and e.rationale %}
-                    <div class="event-meta event-meta-styled">
-                      "{{ e.rationale }}"
-                    </div>
+                  {% if e.denial_reason %}
+                    <blockquote class="denial-reason-callout">
+                      <span class="denial-reason-label">{% if e.denial_silent %}Silent denial reason:{% else %}Denial reason:{% endif %}</span>
+                      <span>{{ e.denial_reason }}</span>
+                    </blockquote>
                   {% endif %}
 
-                  {% if e.event_type == 'field_updated' %}
+                  {% if e.event_type == 'field_updated' or e.event_type == 'suggestion_field_edited' or e.event_type == 'suggestion_field_added' or e.event_type == 'suggestion_field_reverted' %}
                     <div class="event-diff field-update-comparison">
                       {% if e.field_name is defined and e.field_name %}
                         <div class="field-name-label">{{ e.field_name }}</div>
                       {% endif %}
-                      <div class="comparison-container">
+                      <div class="comparison-container" data-history-diff="{{ e.diff_html | default(value='') | escape_html }}">
                         <div class="comparison-side previous">
-                          <div class="comparison-label">Previous</div>
-                          <div class="comparison-content">
-                            {{ e.old_human | default(value='(empty)') }}
+                          <div class="comparison-label">
+                            {% if e.event_type == 'suggestion_field_added' %}Current Reviewed{% elif e.event_type == 'suggestion_field_reverted' %}Previous Suggestion{% else %}Before{% endif %}
                           </div>
+                          <div class="comparison-content note-content-display" data-diff-side="before" data-history-html="{{ e.old_human | default(value='') | escape_html }}"></div>
                         </div>
                         <div class="comparison-divider" aria-hidden="true">
                           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -211,10 +355,10 @@
                           </svg>
                         </div>
                         <div class="comparison-side updated">
-                          <div class="comparison-label">Updated</div>
-                          <div class="comparison-content">
-                            {{ e.new_human | default(value='(empty)') }}
+                          <div class="comparison-label">
+                            {% if e.event_type == 'suggestion_field_reverted' %}Reverted To Reviewed{% else %}After{% endif %}
                           </div>
+                          <div class="comparison-content note-content-display" data-diff-side="after" data-history-html="{{ e.new_human | default(value='') | escape_html }}"></div>
                         </div>
                       </div>
                     </div>
@@ -223,18 +367,14 @@
                       {% if e.field_name is defined and e.field_name %}
                         <div class="field-name-label">{{ e.field_name }}</div>
                       {% endif %}
-                      <div class="added-content-preview">
-                        {{ e.new_human | default(value='(empty)') }}
-                      </div>
+                      <div class="added-content-preview note-content-display" data-history-html="{{ e.new_human | default(value='') | escape_html }}"></div>
                     </div>
                   {% elif e.event_type == 'field_removed' %}
                     <div class="event-diff field-removed-display">
                       {% if e.field_name is defined and e.field_name %}
                         <div class="field-name-label">{{ e.field_name }}</div>
                       {% endif %}
-                      <div class="removed-content-preview">
-                        {{ e.old_human | default(value='(unknown)') }}
-                      </div>
+                      <div class="removed-content-preview note-content-display" data-history-html="{{ e.old_human | default(value='') | escape_html }}"></div>
                     </div>
                   {% elif e.event_type == 'tag_added' %}
                     <div class="event-diff tag-added-display">
@@ -250,6 +390,12 @@
                         <span>{{ e.new_human | default(value=e.old_human) | default(value='') }}</span>
                       </div>
                     </div>
+                  {% elif e.event_type == 'suggestion_tag_added' %}
+                    <div class="event-diff tag-added-display">
+                      <div class="tag-preview edited">
+                        <span>{{ e.new_human | default(value='Tag suggestion') }}</span>
+                      </div>
+                    </div>
                   {% elif e.event_type == 'note_moved' %}
                     <div class="event-diff note-move-display">
                       <div class="move-comparison">
@@ -262,15 +408,82 @@
                         <div class="move-to">{{ e.new_human | default(value='') }}</div>
                       </div>
                     </div>
+                  {% elif e.event_type == 'note_deleted' %}
+                    <div class="event-diff denied-tag-change">Note marked as deleted</div>
+                  {% elif e.event_type == 'note_created' %}
+                    <details class="snapshot-disclosure">
+                      <summary>View created note content ({{ e.snapshot_field_count | default(value=0) }} fields{% if e.snapshot_tags and e.snapshot_tags|length > 0 %}, {{ e.snapshot_tags|length }} tags{% endif %})</summary>
+                      <div class="snapshot-body">
+                        {% if e.snapshot_fields %}
+                          <ol class="snapshot-fields" role="list">
+                            {% for field in e.snapshot_fields %}
+                              <li class="snapshot-field">
+                                {% if field.name %}<div class="field-name-label">{{ field.name }}</div>{% endif %}
+                                <div class="note-content-display" data-history-html="{{ field.content_html | default(value='') | escape_html }}"></div>
+                              </li>
+                            {% endfor %}
+                          </ol>
+                        {% endif %}
+                        {% if e.snapshot_tags and e.snapshot_tags|length > 0 %}
+                          <div class="snapshot-tags">
+                            {% for tag in e.snapshot_tags %}
+                              <span class="snapshot-tag">#{{ tag }}</span>
+                            {% endfor %}
+                          </div>
+                        {% endif %}
+                      </div>
+                    </details>
+                  {% elif e.event_type == 'note_denied' %}
+                    <details class="snapshot-disclosure" open>
+                      <summary>Denied new note snapshot ({{ e.snapshot_field_count | default(value=0) }} fields{% if e.snapshot_tags and e.snapshot_tags|length > 0 %}, {{ e.snapshot_tags|length }} tags{% endif %})</summary>
+                      <div class="snapshot-body">
+                        {% if e.snapshot_fields %}
+                          <ol class="snapshot-fields" role="list">
+                            {% for field in e.snapshot_fields %}
+                              <li class="snapshot-field">
+                                {% if field.name %}<div class="field-name-label">{{ field.name }}</div>{% endif %}
+                                <div class="note-content-display" data-history-html="{{ field.content_html | default(value='') | escape_html }}"></div>
+                              </li>
+                            {% endfor %}
+                          </ol>
+                        {% endif %}
+                        {% if e.snapshot_tags and e.snapshot_tags|length > 0 %}
+                          <div class="snapshot-tags">
+                            {% for tag in e.snapshot_tags %}
+                              <span class="snapshot-tag">#{{ tag }}</span>
+                            {% endfor %}
+                          </div>
+                        {% endif %}
+                      </div>
+                    </details>
+                  {% elif e.event_type == 'suggestion_denied' %}
+                    {% if e.old_value and e.old_value.type == 'move' %}
+                    <div class="event-diff note-move-display">
+                      <div class="move-comparison">
+                        {% if e.old_human %}<div class="move-from">{{ e.old_human }}</div>{% endif %}
+                        <div class="move-arrow" aria-hidden="true">
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+                            <path d="M5 12h14M12 5l7 7-7 7"/>
+                          </svg>
+                        </div>
+                        <div class="move-to">{{ e.new_human | default(value='target deck') }}</div>
+                      </div>
+                    </div>
+                    {% else %}
+                    <div class="event-diff denied-tag-change">
+                      {{ e.old_human | default(value='Suggestion denied') }}
+                    </div>
+                    {% endif %}
                   {% elif e.event_type == 'field_change_denied' %}
                     <div class="event-diff denied-field-change">
+                      {% if e.field_name is defined and e.field_name %}
+                        <div class="field-name-label">{{ e.field_name }}</div>
+                      {% endif %}
                       {% if e.old_value and (e.old_value.had_current | default(value=false)) %}
-                        <div class="comparison-container">
+                        <div class="comparison-container" data-history-diff="{{ e.diff_html | default(value='') | escape_html }}">
                           <div class="comparison-side current">
                             <div class="comparison-label">Current</div>
-                            <div class="comparison-content">
-                              {{ e.old_value.current_content | default(value='(empty)') }}
-                            </div>
+                            <div class="comparison-content note-content-display" data-diff-side="before" data-history-html="{{ e.old_human | default(value='') | escape_html }}"></div>
                           </div>
                           <div class="comparison-divider" aria-hidden="true">
                             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -279,16 +492,12 @@
                           </div>
                           <div class="comparison-side denied">
                             <div class="comparison-label">Suggested</div>
-                            <div class="comparison-content">
-                              {{ e.old_value.denied_content | default(value='(empty)') }}
-                            </div>
+                            <div class="comparison-content note-content-display" data-diff-side="after" data-history-html="{{ e.new_human | default(value='') | escape_html }}"></div>
                           </div>
                         </div>
                       {% else %}
                         <div class="new-field-denied">
-                          <div class="denied-content-preview">
-                            {{ e.old_value.denied_content | default(value='(empty)') }}
-                          </div>
+                          <div class="denied-content-preview note-content-display" data-history-html="{{ e.new_human | default(value='') | escape_html }}"></div>
                         </div>
                       {% endif %}
                     </div>

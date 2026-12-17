@@ -2636,6 +2636,7 @@ li.diff-highlight-del {
   margin-bottom: 8px;
   font-size: 13px;
   font-family: "SFMono-Regular", Monaco, Consolas, monospace;
+  overflow-x: auto;
 }
 
 .filter-dropdown {
@@ -2811,6 +2812,7 @@ li.diff-highlight-del {
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
   position: relative;
   padding-left: 16px;
+  overflow-x: auto;
   transition: all 0.2s ease;
 }
 
@@ -2855,6 +2857,7 @@ li.diff-highlight-del {
   text-decoration-color: #fb923c;
   text-decoration-thickness: 1.5px;
   opacity: 0.85;
+  overflow-x: auto;
   transition: all 0.2s ease;
 }
 
@@ -2886,6 +2889,7 @@ li.diff-highlight-del {
   padding: 16px;
   border: 1.5px solid;
   transition: all 0.2s ease;
+  min-width: 0;
   min-height: 80px;
 }
 
@@ -2974,6 +2978,7 @@ li.diff-highlight-del {
   color: #1f2937;
   word-wrap: break-word;
   max-height: 240px;
+  overflow-x: auto;
   overflow-y: auto;
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
 }
@@ -3020,6 +3025,7 @@ li.diff-highlight-del {
   font-style: italic;
   position: relative;
   padding-left: 16px;
+  overflow-x: auto;
 }
 
 .denied-content-preview::before {
@@ -3270,6 +3276,7 @@ li.diff-highlight-del {
   background: white;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
+  min-width: 0;
   overflow: visible;
   transition: all 0.2s ease;
 }

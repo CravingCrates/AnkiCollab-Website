@@ -54,12 +54,18 @@ $(document).ready(function () {
                 var label = document.createElement('label');
                 var span = document.createElement('span');
                 span.textContent = username;
+                var activityLink = document.createElement('a');
+                activityLink.href = '/Contributions/' + encodeURIComponent(deckHash) + '/maintainer/' + encodeURIComponent(username.trim().toLowerCase());
+                activityLink.className = 'btn btn-sm btn-outline-primary me-2';
+                activityLink.setAttribute('aria-label', 'View activity for ' + username);
+                activityLink.textContent = 'Activity';
                 var removeLink = document.createElement('a');
                 removeLink.href = '#';
                 removeLink.className = 'fa-solid fa-xmark js-remove-maintainer';
                 removeLink.setAttribute('aria-label', 'Remove maintainer ' + username);
                 removeLink.setAttribute('role', 'button');
                 label.appendChild(span);
+                label.appendChild(activityLink);
                 label.appendChild(removeLink);
                 li.appendChild(label);
                 $('.tdl-content2 ul').append(li);

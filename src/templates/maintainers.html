@@ -25,11 +25,12 @@
                 <div class="tdl-holder">
                   <div class="tdl-content2 tdl-content--no-label">
                     <ul>
-                      {% for username in maintainers %}
+                      {% for m in maintainers %}
                       <li>
                         <label
-                          ><span>{{ username }}</span
-                          ><a href="#" class="fa-solid fa-xmark js-remove-maintainer" aria-label="Remove maintainer {{ username }}" role="button"></a>
+                          ><span>{{ m.username }}</span
+                          ><a href="/Contributions/{{ hash }}/maintainer/{{ m.username_url }}" class="btn btn-sm btn-outline-primary me-2" aria-label="View activity for {{ m.username }}">Activity</a
+                          ><a href="#" class="fa-solid fa-xmark js-remove-maintainer" aria-label="Remove maintainer {{ m.username }}" role="button"></a>
                         </label>
                       </li>
                       {% endfor %}

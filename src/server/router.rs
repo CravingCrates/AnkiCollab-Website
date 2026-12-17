@@ -194,6 +194,10 @@ pub(crate) fn build_router(
             get(contribution_handlers::show_contributor_suggestions),
         )
         .route(
+            "/Contributions/{deck_hash}/maintainer/{username}",
+            get(contribution_handlers::show_maintainer_activity),
+        )
+        .route(
             "/UpdateStatsPages/{secret}",
             get(stats_handlers::refresh_stats_cache),
         )

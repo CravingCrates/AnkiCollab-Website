@@ -29,12 +29,19 @@ pub struct ReviewOverview {
 }
 
 #[derive(Clone, Serialize)]
+pub struct SnapshotField {
+    pub name: Option<String>,
+    pub content_html: String,
+}
+
+#[derive(Clone, Serialize)]
 pub struct NoteHistoryEvent {
     pub id: i64,
     pub version: i64,
     pub event_type: String,
     pub actor_user_id: Option<i32>,
     pub actor_username: Option<String>,
+    pub actor_username_url: Option<String>,
     pub commit_id: Option<i32>,
     pub approved: Option<bool>,
     pub old_value: Option<serde_json::Value>,
@@ -44,8 +51,11 @@ pub struct NoteHistoryEvent {
     pub new_human: Option<String>,
     pub snapshot_field_count: Option<usize>,
     pub snapshot_tags: Option<Vec<String>>,
+    pub snapshot_fields: Option<Vec<SnapshotField>>,
     pub diff_html: Option<String>,
     pub field_name: Option<String>,
+    pub denial_reason: Option<String>,
+    pub denial_silent: bool,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -53,6 +63,11 @@ pub struct NoteHistoryGroup {
     pub commit_id: Option<i32>,
     pub approved: bool,
     pub denied: bool,
+    pub reviewer_username: Option<String>,
+    pub commit_author: Option<String>,
+    pub commit_rationale: Option<String>,
+    pub denial_reason: Option<String>,
+    pub denial_silent: bool,
     pub events: Vec<NoteHistoryEvent>,
 }
 
@@ -145,17 +160,27 @@ pub struct CommitHistoryEvent {
     pub version: i64,
     pub event_type: String,
     pub actor_username: Option<String>,
+    pub actor_username_url: Option<String>,
     pub created_at: String,
+    pub approved: Option<bool>,
     pub old_value: Option<serde_json::Value>,
+    pub new_value: Option<serde_json::Value>,
     pub old_human: Option<String>,
     pub new_human: Option<String>,
     pub diff_html: Option<String>,
     pub field_name: Option<String>,
+    pub denial_reason: Option<String>,
+    pub denial_silent: bool,
+    pub snapshot_field_count: Option<usize>,
+    pub snapshot_tags: Option<Vec<String>>,
+    pub snapshot_fields: Option<Vec<SnapshotField>>,
 }
 
 #[derive(Clone, Serialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CommitHistoryNote {
     pub note_id: i64,
+    pub note_exists: bool,
     pub min_version: i64,
     pub max_version: i64,
     pub event_types: Vec<String>,
@@ -165,8 +190,48 @@ pub struct CommitHistoryNote {
     pub field_removed: usize,
     pub tag_added: usize,
     pub tag_removed: usize,
+    pub suggestion_edited: usize,
+    pub denied_count: usize,
     pub moved: bool,
     pub deleted: bool,
+    pub denied: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CommitAuditEntry {
+    pub id: i64,
+    pub event_type: String,
+    pub label: String,
+    pub tone: String,
+    pub actor_username: Option<String>,
+    pub actor_username_url: Option<String>,
+    pub reason: Option<String>,
+    pub silent: bool,
+    pub affected_notes: i32,
+    pub created_at: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CommitHistorySummary {
+    pub commit_id: i32,
+    pub deck_id: i64,
+    pub deck_hash: String,
+    pub deck_name: String,
+    pub author_username: String,
+    pub author_user_id: Option<i32>,
+    pub rationale: String,
+    pub commit_info: String,
+    pub submitted_at: String,
+    pub is_pending: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CommitHistoryData {
+    pub summary: CommitHistorySummary,
+    pub audit_entries: Vec<CommitAuditEntry>,
+    pub notes: Vec<CommitHistoryNote>,
+    pub can_view_maintainer_audit: bool,
+    pub events_truncated: bool,
 }
 
 #[derive(Serialize)]

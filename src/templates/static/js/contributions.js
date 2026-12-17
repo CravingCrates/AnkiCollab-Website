@@ -92,6 +92,23 @@
             });
         }
 
+        var maintainerActivityEl = $('#maintainerActivityOverview');
+        if (maintainerActivityEl.length) {
+            maintainerActivityEl.DataTable({
+                destroy: true,
+                pageLength: 25,
+                order: [],
+                stripeClasses: []
+            });
+            var hydrateMaintainerTable = function () {
+                if (window.HistoryRenderer && typeof window.HistoryRenderer.hydrateContainer === 'function') {
+                    window.HistoryRenderer.hydrateContainer(maintainerActivityEl[0]);
+                }
+            };
+            hydrateMaintainerTable();
+            maintainerActivityEl.on('draw.dt', hydrateMaintainerTable);
+        }
+
         if (typeof Chart === 'undefined') {
             return;
         }

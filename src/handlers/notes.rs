@@ -2,13 +2,16 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, State},
+    http::{header, HeaderValue},
     response::{Html, IntoResponse, Redirect},
     Json,
 };
 
 use crate::database::{self, AppState};
 use crate::error::{self, Error, NoteNotFoundContext};
-use crate::handlers::common::error_page;
+use crate::handlers::common::{access_check_with_client, error_page};
+use crate::note_history::{DenialContext, HistoryViewer};
+use crate::structs::CommitDecisionRequest;
 use crate::user::User;
 use crate::{
     media_reference_manager, note_history, note_manager, structs, suggestion_manager,
@@ -78,28 +81,56 @@ pub(crate) async fn note_history_page(
 
     let client = database::client(&appstate).await?;
     let row_opt = client
-        .query_opt("SELECT deck FROM notes WHERE id = $1", &[&note_id])
+        .query_opt(
+            "SELECT n.deck
+             FROM notes n
+             JOIN decks d ON d.id = n.deck AND d.deleted_at IS NULL
+             WHERE n.id = $1",
+            &[&note_id],
+        )
         .await?;
-    if row_opt.is_none() {
+    let Some(row) = row_opt else {
         return error_page(
             &appstate,
             &error::Error::NoteNotFound(NoteNotFoundContext::InvalidData).to_string(),
         )
         .map(axum::response::IntoResponse::into_response);
-    }
-    let deck_id: i64 = row_opt.unwrap().get(0);
+    };
+    let deck_id: i64 = row.get(0);
+    let Some(deck_hash) = note_history::resolve_root_deck_hash(&client, deck_id).await? else {
+        return error_page(
+            &appstate,
+            &error::Error::NoteNotFound(NoteNotFoundContext::InvalidData).to_string(),
+        )
+        .map(axum::response::IntoResponse::into_response);
+    };
     let u = user.as_ref().unwrap();
-    let _ = suggestion_manager::is_authorized_with_client(&*client, u, deck_id).await?; // we still render even if not owner; access boolean not used here yet
-    let history = note_history::fetch_note_history(&client, note_id).await?;
+    let is_maintainer = access_check_with_client(&*client, deck_id, u).await?;
+    let history = note_history::fetch_note_history(
+        &client,
+        note_id,
+        HistoryViewer {
+            user_id: u.id(),
+            is_maintainer,
+        },
+    )
+    .await?;
     drop(client);
     let mut context = tera::Context::new();
     context.insert("note_id", &note_id);
+    context.insert("deck_hash", &deck_hash);
+    context.insert("is_maintainer", &is_maintainer);
     context.insert("events", &history.events);
     context.insert("groups", &history.groups);
     context.insert("actors", &history.actors);
     context.insert("user", &user);
     let rendered_template = appstate.tera.render("note_history.html", &context)?;
-    Ok(Html(rendered_template).into_response())
+    let mut response = Html(rendered_template).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
 }
 
 pub(crate) async fn accept_note(
@@ -111,7 +142,7 @@ pub(crate) async fn accept_note(
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?;
     let tx = client.transaction().await?;
-    match suggestion_manager::approve_card(&tx, note_id, &user, false).await {
+    match suggestion_manager::approve_card(&tx, note_id, &user, false, None).await {
         Ok(res) => {
             tx.commit().await?;
             if let Some(cid) = pending_commit {
@@ -154,10 +185,18 @@ pub(crate) async fn deny_note(
     State(appstate): State<Arc<AppState>>,
     Path(note_id): Path<i64>,
     user: User,
+    payload: Option<Json<CommitDecisionRequest>>,
 ) -> Result<impl IntoResponse, Error> {
+    let decision = payload.map_or_default(|Json(p)| p);
+    let silent = decision.silent.unwrap_or(false);
+    let sanitized_reason = note_history::sanitize_denial_reason(decision.reason.as_deref());
+    let denial = DenialContext {
+        reason: sanitized_reason.as_deref(),
+        silent,
+    };
     let pending_commit = webhook_manager::pending_commit_for_note(&appstate, note_id).await;
     let reviewer_username = user.username();
-    match suggestion_manager::delete_card(&appstate, note_id, user).await {
+    match suggestion_manager::delete_card(&appstate, note_id, user, Some(&denial)).await {
         Ok(res) => {
             if let Some(cid) = pending_commit {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -196,7 +235,7 @@ pub(crate) async fn remove_note_from_deck(
         .flatten()
         .map(|r| r.get(0));
     let tx = client.transaction().await?;
-    match note_manager::mark_note_deleted(&tx, note_id, user, false).await {
+    match note_manager::mark_note_deleted(&tx, note_id, user, false, deletion_commit).await {
         Ok(res) => {
             tx.commit().await?;
             if let Some(cid) = deletion_commit {
@@ -235,7 +274,15 @@ pub(crate) async fn deny_note_removal(
     State(appstate): State<Arc<AppState>>,
     Path(note_id): Path<i64>,
     user: User,
+    payload: Option<Json<CommitDecisionRequest>>,
 ) -> Result<impl IntoResponse, Error> {
+    let decision = payload.map_or_default(|Json(p)| p);
+    let silent = decision.silent.unwrap_or(false);
+    let sanitized_reason = note_history::sanitize_denial_reason(decision.reason.as_deref());
+    let denial = DenialContext {
+        reason: sanitized_reason.as_deref(),
+        silent,
+    };
     let reviewer_username = user.username();
     let deletion_commit: Option<i32> = match database::client(&appstate).await {
         Ok(client) => client
@@ -249,7 +296,7 @@ pub(crate) async fn deny_note_removal(
             .map(|r| r.get(0)),
         Err(_) => None,
     };
-    match note_manager::deny_note_removal_request(&appstate, note_id, user).await {
+    match note_manager::deny_note_removal_request(&appstate, note_id, user, Some(&denial)).await {
         Ok(res) => {
             if let Some(cid) = deletion_commit {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -265,8 +312,7 @@ pub(crate) async fn deny_note_removal(
         }
         Err(error) => {
             tracing::warn!(error = %error, note_id = note_id, "Failed to deny note removal request");
-            // Convert Box<dyn Error> to our Error type
-            Err(error::Error::Unknown)
+            Err(error)
         }
     }
 }

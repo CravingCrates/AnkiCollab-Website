@@ -10,7 +10,8 @@ use axum_client_ip::ClientIp;
 use crate::database::{self, AppState};
 use crate::error::{self, Error};
 use crate::handlers::common::{access_check, access_check_with_client};
-use crate::structs::{DeckId, FieldId, Return};
+use crate::note_history::{self, CommitEventInput, CommitEventType, DenialContext};
+use crate::structs::{CommitDecisionRequest, DeckId, FieldId, Return};
 use crate::user::User;
 use crate::{cleanser, media_reference_manager, structs, suggestion_manager, webhook_manager};
 
@@ -43,12 +44,15 @@ async fn get_deck_by_field_id(appstate: &Arc<AppState>, field_id: FieldId) -> Re
 }
 
 async fn get_deck_by_move_id(appstate: &Arc<AppState>, move_id: i32) -> Return<DeckId> {
-    let query = "Select original_deck from note_move_suggestions where id = $1";
+    let query = "SELECT COALESCE(nms.original_deck, n.deck)
+                 FROM note_move_suggestions nms
+                 JOIN notes n ON n.id = nms.note
+                 WHERE nms.id = $1";
     get_deck_id(appstate, query, &move_id).await
 }
 
 async fn pending_item_context(
-    client: &tokio_postgres::Client,
+    client: &impl tokio_postgres::GenericClient,
     query: &str,
     param: &(dyn tokio_postgres::types::ToSql + Sync),
 ) -> Option<(i64, i32)> {
@@ -62,6 +66,7 @@ pub(crate) async fn deny_tag(
     State(appstate): State<Arc<AppState>>,
     Path(tag_id): Path<i64>,
     user: User,
+    payload: Option<Json<CommitDecisionRequest>>,
 ) -> Result<impl IntoResponse, Error> {
     let deck_id = match get_deck_by_tag_id(&appstate, tag_id).await {
         Ok(deck_id) => deck_id,
@@ -75,17 +80,42 @@ pub(crate) async fn deny_tag(
         return Err(error::Error::Unauthorized);
     }
 
+    let decision = payload.map_or_default(|Json(p)| p);
+    let silent = decision.silent.unwrap_or(false);
+    let sanitized_reason = note_history::sanitize_denial_reason(decision.reason.as_deref());
+    let denial = DenialContext {
+        reason: sanitized_reason.as_deref(),
+        silent,
+    };
+
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?; // needs mutable for transaction
+    let tx = client.transaction().await?;
     let item_ctx = pending_item_context(
-        &client,
+        &tx,
         "SELECT note, commit FROM tags WHERE id = $1 AND reviewed = false",
         &tag_id,
     )
     .await;
-    let tx = client.transaction().await?;
-    match suggestion_manager::deny_tag_change(&tx, tag_id, user.id()).await {
+    match suggestion_manager::deny_tag_change(&tx, tag_id, user.id(), Some(&denial)).await {
         Ok(res) => {
+            if let Some((nid, cid)) = item_ctx {
+                let meta = serde_json::json!({"type": "tag", "note_id": nid, "tag_id": tag_id});
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: cid,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::ItemDenied,
+                        reason: denial.reason,
+                        silent: denial.silent,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             if let Some((nid, cid)) = item_ctx {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -111,6 +141,7 @@ pub(crate) async fn deny_note_move(
     State(appstate): State<Arc<AppState>>,
     Path(move_id): Path<i32>,
     user: User,
+    payload: Option<Json<CommitDecisionRequest>>,
 ) -> Result<impl IntoResponse, Error> {
     let deck_id = match get_deck_by_move_id(&appstate, move_id).await {
         Ok(deck_id) => deck_id,
@@ -124,17 +155,42 @@ pub(crate) async fn deny_note_move(
         return Err(error::Error::Unauthorized);
     }
 
+    let decision = payload.map_or_default(|Json(p)| p);
+    let silent = decision.silent.unwrap_or(false);
+    let sanitized_reason = note_history::sanitize_denial_reason(decision.reason.as_deref());
+    let denial = DenialContext {
+        reason: sanitized_reason.as_deref(),
+        silent,
+    };
+
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?;
+    let tx = client.transaction().await?;
     let item_ctx = pending_item_context(
-        &client,
+        &tx,
         "SELECT note, commit FROM note_move_suggestions WHERE id = $1",
         &move_id,
     )
     .await;
-    let tx = client.transaction().await?;
-    match suggestion_manager::deny_note_move_request(&tx, move_id, user.id()).await {
+    match suggestion_manager::deny_note_move_request(&tx, move_id, user.id(), Some(&denial)).await {
         Ok(res) => {
+            if let Some((nid, cid)) = item_ctx {
+                let meta = serde_json::json!({"type": "move", "note_id": nid, "move_id": move_id});
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: cid,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::ItemDenied,
+                        reason: denial.reason,
+                        silent: denial.silent,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             if let Some((nid, cid)) = item_ctx {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -175,15 +231,32 @@ pub(crate) async fn accept_note_move(
 
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?;
+    let tx = client.transaction().await?;
     let item_ctx = pending_item_context(
-        &client,
+        &tx,
         "SELECT note, commit FROM note_move_suggestions WHERE id = $1",
         &move_id,
     )
     .await;
-    let tx = client.transaction().await?;
     match suggestion_manager::approve_move_note_request_by_moveid(&tx, move_id, user.id()).await {
         Ok(res) => {
+            if let Some((nid, cid)) = item_ctx {
+                let meta = serde_json::json!({"type": "move", "note_id": nid, "move_id": move_id});
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: cid,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::ItemApproved,
+                        reason: None,
+                        silent: false,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             if let Some((nid, cid)) = item_ctx {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -224,15 +297,32 @@ pub(crate) async fn accept_tag(
 
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?;
+    let tx = client.transaction().await?;
     let item_ctx = pending_item_context(
-        &client,
+        &tx,
         "SELECT note, commit FROM tags WHERE id = $1 AND reviewed = false",
         &tag_id,
     )
     .await;
-    let tx = client.transaction().await?;
     match suggestion_manager::approve_tag_change(&tx, tag_id, true, user.id()).await {
         Ok(res) => {
+            if let Some((nid, cid)) = item_ctx {
+                let meta = serde_json::json!({"type": "tag", "note_id": nid, "tag_id": tag_id});
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: cid,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::ItemApproved,
+                        reason: None,
+                        silent: false,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             if let Some((nid, cid)) = item_ctx {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -258,6 +348,7 @@ pub(crate) async fn deny_field(
     State(appstate): State<Arc<AppState>>,
     Path(field_id): Path<i64>,
     user: User,
+    payload: Option<Json<CommitDecisionRequest>>,
 ) -> Result<impl IntoResponse, Error> {
     let deck_id = match get_deck_by_field_id(&appstate, field_id).await {
         Ok(deck_id) => deck_id,
@@ -271,17 +362,43 @@ pub(crate) async fn deny_field(
         return Err(error::Error::Unauthorized);
     }
 
+    let decision = payload.map_or_default(|Json(p)| p);
+    let silent = decision.silent.unwrap_or(false);
+    let sanitized_reason = note_history::sanitize_denial_reason(decision.reason.as_deref());
+    let denial = DenialContext {
+        reason: sanitized_reason.as_deref(),
+        silent,
+    };
+
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?;
+    let tx = client.transaction().await?;
     let item_ctx = pending_item_context(
-        &client,
+        &tx,
         "SELECT note, commit FROM fields WHERE id = $1 AND reviewed = false",
         &field_id,
     )
     .await;
-    let tx = client.transaction().await?;
-    match suggestion_manager::deny_field_change(&tx, field_id, user.id()).await {
+    match suggestion_manager::deny_field_change(&tx, field_id, user.id(), Some(&denial)).await {
         Ok(res) => {
+            if let Some((nid, cid)) = item_ctx {
+                let meta =
+                    serde_json::json!({"type": "field", "note_id": nid, "field_id": field_id});
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: cid,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::ItemDenied,
+                        reason: denial.reason,
+                        silent: denial.silent,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             if let Some((nid, cid)) = item_ctx {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -322,15 +439,33 @@ pub(crate) async fn accept_field(
 
     let reviewer_username = user.username();
     let mut client = database::client(&appstate).await?;
+    let tx = client.transaction().await?;
     let item_ctx = pending_item_context(
-        &client,
+        &tx,
         "SELECT note, commit FROM fields WHERE id = $1 AND reviewed = false",
         &field_id,
     )
     .await;
-    let tx = client.transaction().await?;
     match suggestion_manager::approve_field_change(&tx, field_id, true, user.id()).await {
         Ok(res) => {
+            if let Some((nid, cid)) = item_ctx {
+                let meta =
+                    serde_json::json!({"type": "field", "note_id": nid, "field_id": field_id});
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: cid,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::ItemApproved,
+                        reason: None,
+                        silent: false,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             if let Some((nid, cid)) = item_ctx {
                 webhook_manager::spawn_single_note_review_webhook(
@@ -470,16 +605,24 @@ pub(crate) async fn batch_update_field_suggestions(
         }));
     }
 
-    // Verify the commit exists
-    let commit_exists = client
+    // Verify the commit exists and belongs to a deck the user can access
+    let commit_deck_row = client
         .query_opt(
-            "SELECT 1 FROM commits WHERE commit_id = $1",
+            "SELECT deck FROM commits WHERE commit_id = $1",
             &[&payload.commit_id],
         )
-        .await?
-        .is_some();
+        .await?;
 
-    if !commit_exists {
+    let Some(commit_deck_row) = commit_deck_row else {
+        return Ok(Json(structs::BatchFieldSuggestionResponse {
+            success: false,
+            updated_count: 0,
+            created_count: 0,
+            fields: vec![],
+        }));
+    };
+    let commit_deck_id: i64 = commit_deck_row.get(0);
+    if !access_check_with_client(&*client, commit_deck_id, &user).await? {
         return Ok(Json(structs::BatchFieldSuggestionResponse {
             success: false,
             updated_count: 0,
@@ -507,11 +650,23 @@ pub(crate) async fn batch_update_field_suggestions(
                 Vec::with_capacity(results.len());
             let mut updated_count = 0;
             let mut created_count = 0;
+            let mut reverted_count = 0;
+            let mut changed_positions: Vec<u32> = Vec::new();
 
             for result in results {
                 match result.action.as_str() {
-                    "updated" => updated_count += 1,
-                    "created" => created_count += 1,
+                    "updated" => {
+                        updated_count += 1;
+                        changed_positions.push(result.position);
+                    }
+                    "created" => {
+                        created_count += 1;
+                        changed_positions.push(result.position);
+                    }
+                    "removed" => {
+                        reverted_count += 1;
+                        changed_positions.push(result.position);
+                    }
                     _ => {}
                 }
 
@@ -524,6 +679,30 @@ pub(crate) async fn batch_update_field_suggestions(
                     action: result.action,
                     diff_html,
                 });
+            }
+
+            if updated_count + created_count + reverted_count > 0 {
+                let meta = serde_json::json!({
+                    "note_id": payload.note_id,
+                    "updated": updated_count,
+                    "created": created_count,
+                    "reverted": reverted_count,
+                    "positions": changed_positions
+                });
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: payload.commit_id,
+                        deck_id: commit_deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::SuggestionEdited,
+                        reason: None,
+                        silent: false,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
             }
 
             tx.commit().await?;
@@ -595,6 +774,26 @@ pub(crate) async fn add_tag_suggestion(
         }));
     }
 
+    let commit_deck_row = client
+        .query_opt(
+            "SELECT deck FROM commits WHERE commit_id = $1",
+            &[&payload.commit_id],
+        )
+        .await?;
+    let Some(commit_deck_row) = commit_deck_row else {
+        return Ok(Json(structs::AddTagSuggestionResponse {
+            success: false,
+            tag_id: None,
+        }));
+    };
+    let commit_deck_id: i64 = commit_deck_row.get(0);
+    if !access_check_with_client(&*client, commit_deck_id, &user).await? {
+        return Ok(Json(structs::AddTagSuggestionResponse {
+            success: false,
+            tag_id: None,
+        }));
+    }
+
     let cleaned_content = cleanser::clean(&payload.content);
     if cleaned_content.is_empty() {
         return Ok(Json(structs::AddTagSuggestionResponse {
@@ -617,7 +816,28 @@ pub(crate) async fn add_tag_suggestion(
     )
     .await
     {
-        Ok(tag_id) => {
+        Ok((tag_id, newly_created)) => {
+            if newly_created {
+                let meta = serde_json::json!({
+                    "note_id": payload.note_id,
+                    "tag_content": cleaned_content,
+                    "tag_action": if payload.action { "add" } else { "remove" }
+                });
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id: payload.commit_id,
+                        deck_id: commit_deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::SuggestionEdited,
+                        reason: None,
+                        silent: false,
+                        affected_notes: 1,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             Ok(Json(structs::AddTagSuggestionResponse {
                 success: true,

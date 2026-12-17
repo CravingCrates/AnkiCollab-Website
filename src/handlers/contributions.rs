@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, Query, State},
+    http::{header, HeaderValue},
     response::{Html, IntoResponse},
 };
 use serde::Deserialize;
@@ -287,4 +288,67 @@ pub(crate) async fn show_contributor_suggestions(
         .tera
         .render("contributions_contributor.html", &context)?;
     Ok(Html(rendered_template))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MaintainerActivityQuery {
+    filter: Option<String>,
+}
+
+/// Deck-owner and deck-maintainer ONLY view of a specific maintainer's review & edit activity.
+pub(crate) async fn show_maintainer_activity(
+    State(appstate): State<Arc<AppState>>,
+    Path((deck_hash, username)): Path<(String, String)>,
+    Query(params): Query<MaintainerActivityQuery>,
+    user: Option<User>,
+) -> Result<impl IntoResponse, Error> {
+    let user = check_login(user)?;
+
+    let Some((deck_id, deck_name, stats_enabled)) =
+        contributions_deck(&appstate, &deck_hash).await?
+    else {
+        return error_page(&appstate, "Deck not found").map(IntoResponse::into_response);
+    };
+
+    // Strict access control: only deck owner, deck maintainer, or admin (never public).
+    if !access_check(&appstate, deck_id, &user).await? {
+        return Err(error::Error::Unauthorized);
+    }
+
+    let filter =
+        contribution_manager::MaintainerActivityFilter::from_str_param(params.filter.as_deref());
+
+    let page_data =
+        contribution_manager::get_maintainer_page_data(&appstate, deck_id, &username, filter)
+            .await?;
+
+    let mut context = tera::Context::new();
+    context.insert("user", &user);
+    context.insert("deck_hash", &deck_hash);
+    context.insert("deck_name", &deck_name);
+    context.insert("stats_enabled", &stats_enabled);
+    context.insert("active_tab", "contributions");
+    context.insert("maintainer_username", &page_data.display_username);
+    context.insert(
+        "maintainer_username_url",
+        &contribution_manager::url_path_segment(&page_data.display_username),
+    );
+    context.insert("filter", filter.as_str());
+    context.insert("summary", &page_data.summary);
+    context.insert("activity", &page_data.activity);
+    context.insert(
+        "activity_truncated",
+        &(i64::try_from(page_data.activity.len()).unwrap_or(i64::MAX)
+            == contribution_manager::MAX_MAINTAINER_ACTIVITY),
+    );
+
+    let rendered_template = appstate
+        .tera
+        .render("contributions_maintainer.html", &context)?;
+    let mut response = Html(rendered_template).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
 }

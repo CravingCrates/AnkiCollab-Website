@@ -14,6 +14,9 @@ pub const MIN_REVIEWED_FOR_RATE: i64 = 5;
 /// Row caps. No paging: the pages say so rather than pretending to show everything.
 pub const MAX_CONTRIBUTORS: i64 = 100;
 pub const MAX_CONTRIBUTOR_SUGGESTIONS: i64 = 200;
+pub const MAX_MAINTAINER_ACTIVITY: i64 = 200;
+pub const MAX_MAINTAINER_EDITS_PER_COMMIT: i64 = 20;
+pub const MAX_MAINTAINER_EDITS_TOTAL: i64 = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Granularity {
@@ -231,11 +234,103 @@ pub struct ReviewSpeed {
 pub struct TeamRow {
     /// `None` for reviews recorded before `notifications.actor_user_id` existed.
     pub name: Option<String>,
+    pub name_url: Option<String>,
     pub reviewed: i64,
     pub reviewed_30d: i64,
     pub accepted: i64,
     pub declined: i64,
+    pub edited: i64,
     pub share_pct: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintainerActivityFilter {
+    All,
+    Accepted,
+    Denied,
+    Edited,
+}
+
+impl MaintainerActivityFilter {
+    #[must_use]
+    pub fn from_str_param(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("accepted") => Self::Accepted,
+            Some("denied") => Self::Denied,
+            Some("edited") => Self::Edited,
+            _ => Self::All,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Accepted => "accepted",
+            Self::Denied => "denied",
+            Self::Edited => "edited",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MaintainerSummary {
+    pub reviewed: i64,
+    pub reviewed_30d: i64,
+    pub accepted: i64,
+    pub declined: i64,
+    pub declined_with_reason: i64,
+    pub declined_silent: i64,
+    pub edited: i64,
+    pub acceptance_ratio: Option<f64>,
+    pub first_action: Option<String>,
+    pub last_action: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MaintainerDenialReason {
+    pub reason: String,
+    pub silent: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MaintainerSuggestionEdit {
+    pub note_id: i64,
+    pub event_type: String,
+    pub label: String,
+    pub field_name: Option<String>,
+    pub before_content: Option<String>,
+    pub after_content: Option<String>,
+    pub diff_html: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct MaintainerCommitActivity {
+    pub commit_id: i32,
+    pub author_username: String,
+    pub deck_name: String,
+    pub rationale: String,
+    pub info: Option<String>,
+    pub submitted_at: String,
+    pub last_acted_at: String,
+    pub open: bool,
+    pub accepted: bool,
+    pub declined: bool,
+    pub edited: bool,
+    pub silent_denial: bool,
+    pub denial_reasons: Vec<MaintainerDenialReason>,
+    pub edits: Vec<MaintainerSuggestionEdit>,
+    pub edits_truncated: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MaintainerPageData {
+    pub display_username: String,
+    pub summary: MaintainerSummary,
+    pub activity: Vec<MaintainerCommitActivity>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -679,20 +774,78 @@ pub async fn get_review_speed(db_state: &database::AppState, deck_id: i64) -> Re
     })
 }
 
+/// Partial-index-aligned predicate selecting only maintainer-audit rows from `anki.note_events`.
+/// Mirrors `idx_note_events_maintainer_commit` and `idx_note_events_maintainer_actor` verbatim.
+const NOTE_EVENTS_MAINTAINER_PREDICATE: &str = "
+               ne.commit_id IS NOT NULL
+               AND (
+                   ne.event_type IN (
+                       'commit_approved_effect', 'commit_denied_effect', 'note_denied',
+                       'field_change_denied', 'tag_change_denied', 'suggestion_denied',
+                       'suggestion_field_edited', 'suggestion_field_added',
+                       'suggestion_field_reverted', 'suggestion_tag_added'
+                   )
+                   OR (ne.event_type = 'field_updated'
+                       AND (ne.old_value @> '{\"suggestion_update\": true}'::jsonb
+                            OR ne.old_value @> '{\"suggestion_created\": true}'::jsonb))
+                   OR (ne.event_type = 'field_removed'
+                       AND ne.old_value @> '{\"suggestion_removed\": true}'::jsonb)
+                   OR (ne.event_type IN ('tag_added', 'tag_removed')
+                       AND ne.new_value @> '{\"suggestion\": true}'::jsonb)
+               )";
+
 pub async fn get_team(db_state: &database::AppState, deck_id: i64) -> Return<Vec<TeamRow>> {
     let client = database::client(db_state).await?;
     let query = format!(
-        "{SUBTREE_CTE}
+        "{SUBTREE_CTE},
+        events AS (
+            SELECT ce.actor_user_id,
+                   ce.commit_id,
+                   CASE
+                       WHEN ce.event_type IN ('commit_approved', 'notes_approved', 'item_approved') THEN 'approved'
+                       WHEN ce.event_type IN ('commit_denied', 'notes_denied', 'item_denied') THEN 'denied'
+                       ELSE 'edited'
+                   END AS kind,
+                   ce.created_at
+              FROM anki.commit_events ce
+             WHERE ce.deck_id IN (SELECT id FROM tree)
+            UNION ALL
+            SELECT n.actor_user_id,
+                   n.commit_id,
+                   n.status::text AS kind,
+                   n.created_at
+              FROM anki.notifications n
+             WHERE n.deck_id IN (SELECT id FROM tree)
+            UNION ALL
+            SELECT ne.actor_user_id,
+                   ne.commit_id,
+                   CASE
+                       WHEN ne.event_type = 'commit_approved_effect' THEN 'approved'
+                       WHEN ne.event_type IN (
+                           'commit_denied_effect', 'note_denied',
+                           'field_change_denied', 'tag_change_denied', 'suggestion_denied'
+                       ) THEN 'denied'
+                       ELSE 'edited'
+                   END AS kind,
+                   ne.created_at
+              FROM anki.note_events ne
+              JOIN anki.commits c ON c.commit_id = ne.commit_id
+             WHERE {NOTE_EVENTS_MAINTAINER_PREDICATE}
+               AND c.deck IN (SELECT id FROM tree)
+        )
         SELECT u.username,
-               COUNT(*)::bigint AS reviewed,
-               COUNT(*) FILTER (WHERE n.created_at >= now() - INTERVAL '30 days')::bigint AS reviewed_30d,
-               COUNT(*) FILTER (WHERE n.status = 'approved')::bigint AS accepted,
-               COUNT(*) FILTER (WHERE n.status = 'denied')::bigint AS declined
-          FROM anki.notifications n
-          LEFT JOIN public.users u ON u.id = n.actor_user_id
-         WHERE n.deck_id IN (SELECT id FROM tree)
+               COUNT(DISTINCT e.commit_id) FILTER (WHERE e.kind IN ('approved', 'denied'))::bigint AS reviewed,
+               COUNT(DISTINCT e.commit_id) FILTER (
+                   WHERE e.kind IN ('approved', 'denied')
+                     AND e.created_at >= now() - INTERVAL '30 days'
+               )::bigint AS reviewed_30d,
+               COUNT(DISTINCT e.commit_id) FILTER (WHERE e.kind = 'approved')::bigint AS accepted,
+               COUNT(DISTINCT e.commit_id) FILTER (WHERE e.kind = 'denied')::bigint AS declined,
+               COUNT(DISTINCT e.commit_id) FILTER (WHERE e.kind = 'edited')::bigint AS edited
+          FROM events e
+          LEFT JOIN public.users u ON u.id = e.actor_user_id AND u.deleted_at IS NULL
          GROUP BY u.username
-         ORDER BY reviewed DESC, u.username"
+         ORDER BY reviewed DESC, edited DESC, u.username"
     );
 
     let rows = client.query(&query, &[&deck_id]).await?;
@@ -700,14 +853,18 @@ pub async fn get_team(db_state: &database::AppState, deck_id: i64) -> Return<Vec
     Ok(rows
         .iter()
         .map(|row| {
+            let name: Option<String> = row.get(0);
+            let name_url = name.as_deref().map(url_path_segment);
             let reviewed: i64 = row.get(1);
             let share_pct = stats_manager::coverage_percentage(reviewed, total_reviewed);
             TeamRow {
-                name: row.get(0),
+                name,
+                name_url,
                 reviewed,
                 reviewed_30d: row.get(2),
                 accepted: row.get(3),
                 declined: row.get(4),
+                edited: row.get(5),
                 share_pct,
             }
         })
@@ -1286,6 +1443,445 @@ pub async fn get_contributor_summary(
     })
 }
 
+fn maintainer_actions_cte() -> String {
+    format!(
+        "actions AS (
+            SELECT ce.commit_id,
+                   CASE
+                       WHEN ce.event_type IN ('commit_approved', 'notes_approved', 'item_approved') THEN 'approved'
+                       WHEN ce.event_type IN ('commit_denied', 'notes_denied', 'item_denied') THEN 'denied'
+                       ELSE 'edited'
+                   END AS kind,
+                   ce.silent,
+                   (ce.reason IS NOT NULL AND BTRIM(ce.reason) <> '') AS has_reason,
+                   ce.created_at
+              FROM anki.commit_events ce
+             WHERE ce.deck_id IN (SELECT id FROM tree)
+               AND ce.actor_user_id = $2
+            UNION ALL
+            SELECT n.commit_id,
+                   n.status::text AS kind,
+                   false AS silent,
+                   (n.reason IS NOT NULL AND BTRIM(n.reason) <> '') AS has_reason,
+                   n.created_at
+              FROM anki.notifications n
+             WHERE n.deck_id IN (SELECT id FROM tree)
+               AND n.actor_user_id = $2
+            UNION ALL
+            SELECT ne.commit_id,
+                   CASE
+                       WHEN ne.event_type = 'commit_approved_effect' THEN 'approved'
+                       WHEN ne.event_type IN (
+                           'commit_denied_effect', 'note_denied',
+                           'field_change_denied', 'tag_change_denied', 'suggestion_denied'
+                       ) THEN 'denied'
+                       ELSE 'edited'
+                   END AS kind,
+                   COALESCE(ne.new_value @> '{{\"silent\": true}}'::jsonb, false) AS silent,
+                   (ne.new_value->>'reason' IS NOT NULL AND BTRIM(ne.new_value->>'reason') <> '') AS has_reason,
+                   ne.created_at
+              FROM anki.note_events ne
+              JOIN anki.commits c ON c.commit_id = ne.commit_id
+             WHERE ne.actor_user_id = $2
+               AND {NOTE_EVENTS_MAINTAINER_PREDICATE}
+               AND c.deck IN (SELECT id FROM tree)
+        )"
+    )
+}
+
+async fn resolve_user_by_username(
+    client: &tokio_postgres::Client,
+    username: &str,
+) -> Return<Option<(i32, String)>> {
+    let row = client
+        .query_opt(
+            "SELECT id, username FROM public.users WHERE username = LOWER(BTRIM($1)) AND deleted_at IS NULL",
+            &[&username],
+        )
+        .await?;
+    Ok(row.map(|r| (r.get(0), r.get(1))))
+}
+
+async fn get_maintainer_summary_with_client(
+    client: &tokio_postgres::Client,
+    deck_id: i64,
+    actor_id: i32,
+) -> Return<MaintainerSummary> {
+    let actions_cte = maintainer_actions_cte();
+    let query = format!(
+        "{SUBTREE_CTE},
+        {actions_cte}
+        SELECT COUNT(DISTINCT commit_id) FILTER (WHERE kind IN ('approved', 'denied'))::bigint AS reviewed,
+               COUNT(DISTINCT commit_id) FILTER (
+                   WHERE kind IN ('approved', 'denied')
+                     AND created_at >= now() - INTERVAL '30 days'
+               )::bigint AS reviewed_30d,
+               COUNT(DISTINCT commit_id) FILTER (WHERE kind = 'approved')::bigint AS accepted,
+               COUNT(DISTINCT commit_id) FILTER (WHERE kind = 'denied')::bigint AS declined,
+               COUNT(DISTINCT commit_id) FILTER (WHERE kind = 'denied' AND has_reason)::bigint AS declined_with_reason,
+               COUNT(DISTINCT commit_id) FILTER (WHERE kind = 'denied' AND silent)::bigint AS declined_silent,
+               COUNT(DISTINCT commit_id) FILTER (WHERE kind = 'edited')::bigint AS edited,
+               TO_CHAR(MIN(created_at), 'YYYY-MM-DD') AS first_action,
+               TO_CHAR(MAX(created_at), 'YYYY-MM-DD') AS last_action
+          FROM actions"
+    );
+
+    let row = client.query_one(&query, &[&deck_id, &actor_id]).await?;
+    let reviewed: i64 = row.get(0);
+    let accepted: i64 = row.get(2);
+    let declined: i64 = row.get(3);
+    let acceptance_ratio = gated_acceptance_ratio(accepted, accepted + declined);
+
+    Ok(MaintainerSummary {
+        reviewed,
+        reviewed_30d: row.get(1),
+        accepted,
+        declined,
+        declined_with_reason: row.get(4),
+        declined_silent: row.get(5),
+        edited: row.get(6),
+        acceptance_ratio,
+        first_action: row.get(7),
+        last_action: row.get(8),
+    })
+}
+
+fn suggestion_edit_label(normalized_type: &str, new_value: Option<&serde_json::Value>) -> String {
+    match normalized_type {
+        "suggestion_field_edited" => "Edited field suggestion".to_string(),
+        "suggestion_field_added" => "Added field suggestion".to_string(),
+        "suggestion_field_reverted" => "Reverted field suggestion".to_string(),
+        "suggestion_tag_added" => {
+            let action = new_value
+                .and_then(|v| v.get("action"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            if action {
+                "Added tag suggestion".to_string()
+            } else {
+                "Suggested tag removal".to_string()
+            }
+        }
+        _ => "Edited suggestion".to_string(),
+    }
+}
+
+async fn get_maintainer_activity_with_client(
+    client: &tokio_postgres::Client,
+    deck_id: i64,
+    actor_id: i32,
+    filter: MaintainerActivityFilter,
+) -> Return<Vec<MaintainerCommitActivity>> {
+    use std::collections::BTreeSet;
+
+    let filter_str = filter.as_str();
+    let actions_cte = maintainer_actions_cte();
+    let query = format!(
+        "{SUBTREE_CTE},
+        {actions_cte},
+        per_commit AS (
+            SELECT a.commit_id,
+                   bool_or(a.kind = 'approved') AS accepted,
+                   bool_or(a.kind = 'denied') AS declined,
+                   bool_or(a.kind = 'edited') AS edited,
+                   bool_or(a.kind = 'denied' AND a.silent) AS silent_denial,
+                   MAX(a.created_at) AS last_acted_at
+              FROM actions a
+             GROUP BY a.commit_id
+        )
+        SELECT pc.commit_id,
+               COALESCE(u.username, 'Anonymous') AS author_username,
+               COALESCE(NULLIF(BTRIM(d.full_path), ''), NULLIF(BTRIM(d.name), ''), '[Unnamed Deck]') AS deck_path,
+               COALESCE(c.rationale, 0) AS rationale,
+               NULLIF(BTRIM(COALESCE(c.info, '')), '') AS info,
+               COALESCE(TO_CHAR(c.timestamp, 'YYYY-MM-DD HH24:MI'), '') AS submitted_at,
+               TO_CHAR(pc.last_acted_at, 'YYYY-MM-DD HH24:MI') AS last_acted_at,
+               {COMMIT_IS_PENDING} AS is_open,
+               pc.accepted,
+               pc.declined,
+               pc.edited,
+               pc.silent_denial
+          FROM per_commit pc
+          JOIN anki.commits c ON c.commit_id = pc.commit_id
+          JOIN anki.decks d ON d.id = c.deck
+          LEFT JOIN public.users u ON u.id = c.user_id AND u.deleted_at IS NULL
+         WHERE ($3 = 'all')
+            OR ($3 = 'accepted' AND pc.accepted)
+            OR ($3 = 'denied' AND pc.declined)
+            OR ($3 = 'edited' AND pc.edited)
+         ORDER BY pc.last_acted_at DESC, pc.commit_id DESC
+         LIMIT {MAX_MAINTAINER_ACTIVITY}"
+    );
+
+    let rows = client
+        .query(&query, &[&deck_id, &actor_id, &filter_str])
+        .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let commit_ids: Vec<i32> = rows.iter().map(|r| r.get(0)).collect();
+
+    // Batch 1: denial reasons for these commits by this maintainer
+    let reason_rows = client
+        .query(
+            "SELECT commit_id, reason, silent, TO_CHAR(created_at, 'YYYY-MM-DD HH24:MI')
+               FROM (
+                   SELECT ce.commit_id, BTRIM(ce.reason) AS reason, ce.silent, ce.created_at
+                     FROM anki.commit_events ce
+                    WHERE ce.commit_id = ANY($1)
+                      AND ce.actor_user_id = $2
+                      AND ce.reason IS NOT NULL
+                      AND BTRIM(ce.reason) <> ''
+                   UNION ALL
+                   SELECT n.commit_id, BTRIM(n.reason) AS reason, false AS silent, n.created_at
+                     FROM anki.notifications n
+                    WHERE n.commit_id = ANY($1)
+                      AND n.actor_user_id = $2
+                      AND n.status = 'denied'
+                      AND n.reason IS NOT NULL
+                      AND BTRIM(n.reason) <> ''
+                      AND NOT EXISTS (
+                          SELECT 1
+                            FROM anki.commit_events ce
+                           WHERE ce.commit_id = n.commit_id
+                             AND ce.actor_user_id = n.actor_user_id
+                             AND ce.reason IS NOT NULL
+                             AND BTRIM(ce.reason) = BTRIM(n.reason)
+                      )
+               ) r
+              ORDER BY created_at DESC",
+            &[&commit_ids, &actor_id],
+        )
+        .await?;
+
+    let mut reasons_by_commit: HashMap<i32, Vec<MaintainerDenialReason>> = HashMap::new();
+    for r in reason_rows {
+        let cid: i32 = r.get(0);
+        let reason: String = r.get(1);
+        let silent: bool = r.get(2);
+        let created_at: String = r.get(3);
+        let list = reasons_by_commit.entry(cid).or_default();
+        if !list
+            .iter()
+            .any(|existing| existing.reason == reason && existing.silent == silent)
+        {
+            list.push(MaintainerDenialReason {
+                reason,
+                silent,
+                created_at,
+            });
+        }
+    }
+
+    // Batch 2: suggestion edits (before -> after) for these commits by this maintainer,
+    // bounded per commit and in total to keep htmldiff CPU and HTML size predictable.
+    let per_commit_probe = MAX_MAINTAINER_EDITS_PER_COMMIT + 1;
+    let edit_rows = client
+        .query(
+            "WITH ranked AS (
+                 SELECT ne.commit_id,
+                        COALESCE(ne.note_id, 0) AS note_id,
+                        ne.event_type,
+                        ne.old_value,
+                        ne.new_value,
+                        TO_CHAR(ne.created_at, 'YYYY-MM-DD HH24:MI') AS created_at_str,
+                        n.notetype,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY ne.commit_id
+                            ORDER BY ne.created_at ASC, ne.id ASC
+                        ) AS rn
+                   FROM anki.note_events ne
+                   LEFT JOIN anki.notes n ON n.id = ne.note_id
+                  WHERE ne.commit_id = ANY($1)
+                    AND ne.actor_user_id = $2
+                    AND (
+                        ne.event_type IN (
+                            'suggestion_field_edited', 'suggestion_field_added',
+                            'suggestion_field_reverted', 'suggestion_tag_added'
+                        )
+                        OR (ne.event_type = 'field_updated'
+                            AND (ne.old_value @> '{\"suggestion_update\": true}'::jsonb
+                                 OR ne.old_value @> '{\"suggestion_created\": true}'::jsonb))
+                        OR (ne.event_type = 'field_removed'
+                            AND ne.old_value @> '{\"suggestion_removed\": true}'::jsonb)
+                        OR (ne.event_type IN ('tag_added', 'tag_removed')
+                            AND ne.new_value @> '{\"suggestion\": true}'::jsonb)
+                    )
+             )
+             SELECT commit_id, note_id, event_type, old_value, new_value, created_at_str, notetype, rn
+               FROM ranked
+              WHERE rn <= $3
+              ORDER BY commit_id, rn
+              LIMIT $4",
+            &[&commit_ids, &actor_id, &per_commit_probe, &MAX_MAINTAINER_EDITS_TOTAL],
+        )
+        .await?;
+
+    let mut notetypes: BTreeSet<i64> = BTreeSet::new();
+    for r in &edit_rows {
+        let rn: i64 = r.get(7);
+        if rn <= MAX_MAINTAINER_EDITS_PER_COMMIT {
+            if let Some(nt) = r.get::<_, Option<i64>>(6) {
+                notetypes.insert(nt);
+            }
+        }
+    }
+    let mut field_map: HashMap<(i64, u32), String> = HashMap::new();
+    if !notetypes.is_empty() {
+        let nt_vec: Vec<i64> = notetypes.into_iter().collect();
+        let fields = client
+            .query(
+                "SELECT notetype, position, name FROM anki.notetype_field WHERE notetype = ANY($1)",
+                &[&nt_vec],
+            )
+            .await?;
+        for f in fields {
+            field_map.insert((f.get(0), f.get(1)), f.get(2));
+        }
+    }
+
+    let mut edits_by_commit: HashMap<i32, Vec<MaintainerSuggestionEdit>> = HashMap::new();
+    let mut truncated_commits: BTreeSet<i32> = BTreeSet::new();
+    for r in edit_rows {
+        let cid: i32 = r.get(0);
+        let rn: i64 = r.get(7);
+        if rn > MAX_MAINTAINER_EDITS_PER_COMMIT {
+            truncated_commits.insert(cid);
+            continue;
+        }
+        let note_id: i64 = r.get(1);
+        let raw_type: String = r.get(2);
+        let old_value: Option<serde_json::Value> = r.get(3);
+        let new_value: Option<serde_json::Value> = r.get(4);
+        let created_at: String = r.get(5);
+        let notetype_id: Option<i64> = r.get(6);
+
+        let normalized = crate::note_history::normalize_event_type(
+            &raw_type,
+            old_value.as_ref(),
+            new_value.as_ref(),
+        );
+        let label = suggestion_edit_label(&normalized, new_value.as_ref());
+
+        let field_name = if normalized.contains("field") {
+            let pos = new_value
+                .as_ref()
+                .and_then(|v| v.get("position"))
+                .or_else(|| old_value.as_ref().and_then(|v| v.get("position")))
+                .and_then(serde_json::Value::as_i64)
+                .and_then(|p| u32::try_from(p).ok());
+            match (notetype_id, pos) {
+                (Some(nt), Some(p)) => field_map.get(&(nt, p)).cloned(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let (before_content, after_content, diff_html) = if normalized == "suggestion_tag_added" {
+            let tag = new_value
+                .as_ref()
+                .and_then(|v| v.get("content"))
+                .and_then(serde_json::Value::as_str)
+                .map(|c| format!("#{c}"));
+            (None, tag, None)
+        } else {
+            let before = old_value.as_ref().and_then(|v| {
+                v.get("content")
+                    .or_else(|| v.get("reviewed_content"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(crate::cleanser::clean)
+            });
+            let after = new_value.as_ref().and_then(|v| {
+                v.get("content")
+                    .and_then(serde_json::Value::as_str)
+                    .map(crate::cleanser::clean)
+            });
+            let diff = if before.as_deref().unwrap_or("").is_empty()
+                && after.as_deref().unwrap_or("").is_empty()
+            {
+                None
+            } else {
+                Some(htmldiff::htmldiff(
+                    before.as_deref().unwrap_or(""),
+                    after.as_deref().unwrap_or(""),
+                ))
+            };
+            (before, after, diff)
+        };
+
+        edits_by_commit
+            .entry(cid)
+            .or_default()
+            .push(MaintainerSuggestionEdit {
+                note_id,
+                event_type: normalized,
+                label,
+                field_name,
+                before_content,
+                after_content,
+                diff_html,
+                created_at,
+            });
+    }
+
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let commit_id: i32 = row.get(0);
+            let deck_path: String = row.get(2);
+            let rationale_code: i32 = row.get(3);
+            MaintainerCommitActivity {
+                commit_id,
+                author_username: row.get(1),
+                deck_name: deck_display_name_from_path(&deck_path),
+                rationale: crate::commit_manager::get_string_from_rationale(rationale_code)
+                    .to_string(),
+                info: row.get(4),
+                submitted_at: row.get(5),
+                last_acted_at: row.get(6),
+                open: row.get(7),
+                accepted: row.get(8),
+                declined: row.get(9),
+                edited: row.get(10),
+                silent_denial: row.get(11),
+                denial_reasons: reasons_by_commit.remove(&commit_id).unwrap_or_default(),
+                edits: edits_by_commit.remove(&commit_id).unwrap_or_default(),
+                edits_truncated: truncated_commits.contains(&commit_id),
+            }
+        })
+        .collect())
+}
+
+/// Loads canonical username, summary metrics, and bounded commit activity for a maintainer
+/// using a single pooled DB connection and a single user lookup.
+pub async fn get_maintainer_page_data(
+    db_state: &database::AppState,
+    deck_id: i64,
+    username: &str,
+    filter: MaintainerActivityFilter,
+) -> Return<MaintainerPageData> {
+    let client = database::client(db_state).await?;
+    let Some((actor_id, canonical_username)) = resolve_user_by_username(&client, username).await?
+    else {
+        return Ok(MaintainerPageData {
+            display_username: username.trim().to_string(),
+            summary: MaintainerSummary::default(),
+            activity: Vec::new(),
+        });
+    };
+
+    let summary = get_maintainer_summary_with_client(&client, deck_id, actor_id).await?;
+    let activity = get_maintainer_activity_with_client(&client, deck_id, actor_id, filter).await?;
+
+    Ok(MaintainerPageData {
+        display_username: canonical_username,
+        summary,
+        activity,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1663,5 +2259,59 @@ mod tests {
         assert_eq!(monthly.len(), 1);
         assert_eq!(monthly[0].label, "2026-10");
         assert_eq!(monthly[0].submitted, 5);
+    }
+
+    #[test]
+    fn maintainer_activity_filter_parses_known_values_and_defaults_to_all() {
+        assert_eq!(
+            MaintainerActivityFilter::from_str_param(None),
+            MaintainerActivityFilter::All
+        );
+        assert_eq!(
+            MaintainerActivityFilter::from_str_param(Some("accepted")),
+            MaintainerActivityFilter::Accepted
+        );
+        assert_eq!(
+            MaintainerActivityFilter::from_str_param(Some("denied")),
+            MaintainerActivityFilter::Denied
+        );
+        assert_eq!(
+            MaintainerActivityFilter::from_str_param(Some("edited")),
+            MaintainerActivityFilter::Edited
+        );
+        assert_eq!(
+            MaintainerActivityFilter::from_str_param(Some("unknown")),
+            MaintainerActivityFilter::All
+        );
+        assert_eq!(MaintainerActivityFilter::Accepted.as_str(), "accepted");
+        assert_eq!(MaintainerActivityFilter::Denied.as_str(), "denied");
+        assert_eq!(MaintainerActivityFilter::Edited.as_str(), "edited");
+        assert_eq!(MaintainerActivityFilter::All.as_str(), "all");
+    }
+
+    #[test]
+    fn suggestion_edit_labels_cover_field_and_tag_edits() {
+        assert_eq!(
+            suggestion_edit_label("suggestion_field_edited", None),
+            "Edited field suggestion"
+        );
+        assert_eq!(
+            suggestion_edit_label("suggestion_field_added", None),
+            "Added field suggestion"
+        );
+        assert_eq!(
+            suggestion_edit_label("suggestion_field_reverted", None),
+            "Reverted field suggestion"
+        );
+        let add_tag = serde_json::json!({"content": "bio", "action": true});
+        let rem_tag = serde_json::json!({"content": "bio", "action": false});
+        assert_eq!(
+            suggestion_edit_label("suggestion_tag_added", Some(&add_tag)),
+            "Added tag suggestion"
+        );
+        assert_eq!(
+            suggestion_edit_label("suggestion_tag_added", Some(&rem_tag)),
+            "Suggested tag removal"
+        );
     }
 }

@@ -449,14 +449,14 @@
               <div>
                 <h2 id="team-heading" class="di-card-title">Maintainer Team</h2>
                 <p class="di-card-subtitle">
-                  Reviews completed per maintainer across the last 30 days and all time. Reviews recorded before reviewer attribution existed appear as &ldquo;Not recorded&rdquo;.
+                  Reviews and suggestion edits per maintainer across the last 30 days and all time. Select a maintainer to inspect accepted, declined (with reasons), and edited suggestions.
                 </p>
               </div>
             </div>
             {% if team | length > 0 %}
-            <div class="di-table-wrap">
+            <div class="di-table-wrap" tabindex="0" role="region" aria-labelledby="team-heading">
               <table id="teamOverview" class="table di-table">
-                <caption class="visually-hidden">Reviews performed per maintainer</caption>
+                <caption class="visually-hidden">Reviews and edits performed per maintainer</caption>
                 <thead>
                   <tr>
                     <th scope="col">Maintainer</th>
@@ -464,6 +464,7 @@
                     <th scope="col" class="text-end">All Time</th>
                     <th scope="col" class="text-end">Accepted</th>
                     <th scope="col" class="text-end">Feedback Given</th>
+                    <th scope="col" class="text-end">Edited</th>
                     <th scope="col">Workload Share</th>
                   </tr>
                 </thead>
@@ -471,12 +472,19 @@
                   {% for member in team %}
                   <tr>
                     <th scope="row" class="fw-semibold">
-                      {% if member.name %}{{ member.name }}{% else %}<span class="text-muted fw-normal">Not recorded</span>{% endif %}
+                      {% if member.name and member.name_url %}
+                      <a href="/Contributions/{{ deck_hash }}/maintainer/{{ member.name_url }}">{{ member.name }}</a>
+                      {% elif member.name %}
+                      {{ member.name }}
+                      {% else %}
+                      <span class="text-muted fw-normal">Not recorded</span>
+                      {% endif %}
                     </th>
                     <td class="text-end di-num">{{ member.reviewed_30d }}</td>
                     <td class="text-end di-num">{{ member.reviewed }}</td>
                     <td class="text-end di-num">{{ member.accepted }}</td>
                     <td class="text-end di-num">{{ member.declined }}</td>
+                    <td class="text-end di-num">{{ member.edited }}</td>
                     <td>
                       <div class="di-metric-bar">
                         <div class="di-metric-bar-track">

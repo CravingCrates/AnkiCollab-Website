@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, Query, State},
+    http::{header, HeaderValue},
     response::{Html, IntoResponse, Redirect, Response},
     Json,
 };
@@ -9,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::{self, AppState};
 use crate::error::{self, Error};
-use crate::handlers::common::{check_login, error_page};
+use crate::handlers::common::{access_check_with_client, check_login, error_page};
+use crate::note_history::{DenialContext, HistoryViewer};
 use crate::structs::{
     BulkNoteActionFailure, BulkNoteActionRequest, BulkNoteActionResponse, CommitDecisionRequest,
 };
@@ -27,7 +29,7 @@ pub(crate) async fn approve_commit(
     let actor_user_id = user.id();
     let reviewer_username = user.username();
     let pending_notes = webhook_manager::count_pending_commit_notes(&appstate, commit_id).await;
-    let res = suggestion_manager::merge_by_commit(&appstate, commit_id, true, user).await?;
+    let res = suggestion_manager::merge_by_commit(&appstate, commit_id, true, user, None).await?;
 
     notification_manager::create_commit_notification(
         &appstate,
@@ -67,15 +69,16 @@ pub(crate) async fn deny_commit(
     let reviewer_username = user.username();
     let decision = payload.map_or_default(|Json(p)| p);
     let silent = decision.silent.unwrap_or(false);
-    let sanitized_reason = decision
-        .reason
-        .as_deref()
-        .map(ammonia::clean)
-        .map(|r| r.trim().chars().take(2000).collect::<String>())
-        .filter(|r| !r.is_empty());
+    let sanitized_reason = note_history::sanitize_denial_reason(decision.reason.as_deref());
+    let denial = DenialContext {
+        reason: sanitized_reason.as_deref(),
+        silent,
+    };
     let pending_notes = webhook_manager::count_pending_commit_notes(&appstate, commit_id).await;
 
-    match suggestion_manager::merge_by_commit(&appstate, commit_id, false, user).await {
+    match suggestion_manager::merge_by_commit(&appstate, commit_id, false, user, Some(&denial))
+        .await
+    {
         Ok(res) => {
             if !silent {
                 notification_manager::create_commit_notification(
@@ -120,12 +123,7 @@ pub(crate) async fn bulk_note_action(
     Json(payload): Json<BulkNoteActionRequest>,
 ) -> Result<impl IntoResponse, Error> {
     let silent = payload.silent.unwrap_or(false);
-    let sanitized_reason = payload
-        .reason
-        .as_deref()
-        .map(ammonia::clean)
-        .map(|r| r.trim().chars().take(2000).collect::<String>())
-        .filter(|r| !r.is_empty());
+    let sanitized_reason = note_history::sanitize_denial_reason(payload.reason.as_deref());
 
     // Validate action
     let approve = match payload.action.as_str() {
@@ -157,12 +155,17 @@ pub(crate) async fn bulk_note_action(
     }
 
     // Call the merge function
+    let denial = DenialContext {
+        reason: sanitized_reason.as_deref(),
+        silent,
+    };
     let results = suggestion_manager::merge_by_note_ids(
         &appstate,
         commit_id,
         &payload.note_ids,
         approve,
         &user,
+        if approve { None } else { Some(&denial) },
     )
     .await?;
 
@@ -390,18 +393,58 @@ pub(crate) async fn commit_history_page(
     Path(commit_id): Path<i32>,
     user: Option<User>,
 ) -> Result<impl IntoResponse, Error> {
-    if user.is_none() {
+    let Some(u) = user.as_ref() else {
         return Ok(Redirect::to("/login").into_response());
-    }
+    };
     let client = database::client(&appstate).await?;
-    let notes = note_history::fetch_commit_history(&client, commit_id).await?;
+    let deck_row = client
+        .query_opt(
+            "SELECT deck FROM commits WHERE commit_id = $1",
+            &[&commit_id],
+        )
+        .await?;
+    let Some(deck_row) = deck_row else {
+        drop(client);
+        return error_page(&appstate, &error::Error::CommitNotFound.to_string())
+            .map(IntoResponse::into_response);
+    };
+    let deck_id: i64 = deck_row.get(0);
+    let is_maintainer = access_check_with_client(&*client, deck_id, u).await?;
+
+    let history_opt = note_history::fetch_commit_history(
+        &client,
+        commit_id,
+        HistoryViewer {
+            user_id: u.id(),
+            is_maintainer,
+        },
+    )
+    .await?;
     drop(client);
+
+    let Some(history) = history_opt else {
+        return error_page(&appstate, &error::Error::CommitNotFound.to_string())
+            .map(IntoResponse::into_response);
+    };
+
     let mut context = tera::Context::new();
     context.insert("commit_id", &commit_id);
-    context.insert("notes", &notes);
+    context.insert("summary", &history.summary);
+    context.insert("audit_entries", &history.audit_entries);
+    context.insert("notes", &history.notes);
+    context.insert(
+        "can_view_maintainer_audit",
+        &history.can_view_maintainer_audit,
+    );
+    context.insert("events_truncated", &history.events_truncated);
     context.insert("user", &user);
     let rendered_template = appstate.tera.render("commit_history.html", &context)?;
-    Ok(Html(rendered_template).into_response())
+    let mut response = Html(rendered_template).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
 }
 
 pub(crate) async fn all_reviews(

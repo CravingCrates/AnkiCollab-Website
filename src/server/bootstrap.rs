@@ -451,10 +451,12 @@ mod tests {
             "team",
             &vec![TeamRow {
                 name: Some("alice".to_string()),
+                name_url: Some("alice".to_string()),
                 reviewed: 16,
                 reviewed_30d: 6,
                 accepted: 12,
                 declined: 4,
+                edited: 2,
                 share_pct: 100.0,
             }],
         );
@@ -728,5 +730,222 @@ mod tests {
         let rendered_edit = tera.render("edit_deck.html", &edit_ctx).unwrap();
         assert!(rendered_edit.contains("/Webhooks/alpha-beta-gamma"));
         assert!(rendered_edit.contains("Discord Webhooks"));
+    }
+
+    #[test]
+    fn history_and_maintainer_activity_templates_compile_and_render() {
+        use crate::contribution_manager::{
+            MaintainerCommitActivity, MaintainerDenialReason, MaintainerSuggestionEdit,
+            MaintainerSummary,
+        };
+        use crate::structs::{
+            CommitAuditEntry, CommitHistoryEvent, CommitHistoryNote, CommitHistorySummary,
+            NoteHistoryEvent, NoteHistoryGroup, SnapshotField,
+        };
+
+        let tera = build_tera();
+
+        let mut maint_ctx = tera::Context::new();
+        maint_ctx.insert("user", &serde_json::json!({ "username": "owner" }));
+        maint_ctx.insert("deck_hash", "abc");
+        maint_ctx.insert("deck_name", "Anatomy");
+        maint_ctx.insert("stats_enabled", &true);
+        maint_ctx.insert("active_tab", "contributions");
+        maint_ctx.insert("maintainer_username", "alice");
+        maint_ctx.insert("maintainer_username_url", "alice");
+        maint_ctx.insert("filter", "all");
+        maint_ctx.insert(
+            "summary",
+            &MaintainerSummary {
+                reviewed: 10,
+                reviewed_30d: 4,
+                accepted: 7,
+                declined: 3,
+                declined_with_reason: 2,
+                declined_silent: 1,
+                edited: 2,
+                acceptance_ratio: Some(0.7),
+                first_action: Some("2026-10-08".to_string()),
+                last_action: Some("2026-12-16".to_string()),
+            },
+        );
+        maint_ctx.insert(
+            "activity",
+            &vec![MaintainerCommitActivity {
+                commit_id: 42,
+                author_username: "bob".to_string(),
+                deck_name: "Upper Limb".to_string(),
+                rationale: "Content error".to_string(),
+                info: Some("Fix spelling".to_string()),
+                submitted_at: "2026-12-15 10:00".to_string(),
+                last_acted_at: "2026-12-16 11:00".to_string(),
+                open: false,
+                accepted: false,
+                declined: true,
+                edited: true,
+                silent_denial: true,
+                denial_reasons: vec![MaintainerDenialReason {
+                    reason: "Internal note".to_string(),
+                    silent: true,
+                    created_at: "2026-12-16 11:00".to_string(),
+                }],
+                edits: vec![MaintainerSuggestionEdit {
+                    note_id: 99,
+                    event_type: "suggestion_field_edited".to_string(),
+                    label: "Edited field suggestion".to_string(),
+                    field_name: Some("Front".to_string()),
+                    before_content: Some("<b>Old</b>".to_string()),
+                    after_content: Some("<b>New</b>".to_string()),
+                    diff_html: Some(
+                        "<b><del data-diff>Old</del><ins data-diff>New</ins></b>".to_string(),
+                    ),
+                    created_at: "2026-12-16 10:55".to_string(),
+                }],
+                edits_truncated: true,
+            }],
+        );
+        maint_ctx.insert("activity_truncated", &false);
+
+        let rendered_maint = tera
+            .render("contributions_maintainer.html", &maint_ctx)
+            .unwrap();
+        assert!(rendered_maint.contains("Private Audit Log"));
+        assert!(rendered_maint.contains("Internal note"));
+        assert!(rendered_maint.contains("View full commit history"));
+        assert!(!rendered_maint.contains("style=\""));
+
+        let mut ch_ctx = tera::Context::new();
+        ch_ctx.insert("user", &serde_json::json!({ "username": "owner" }));
+        ch_ctx.insert("commit_id", &42_i32);
+        ch_ctx.insert("can_view_maintainer_audit", &true);
+        ch_ctx.insert("events_truncated", &true);
+        ch_ctx.insert(
+            "summary",
+            &CommitHistorySummary {
+                commit_id: 42,
+                deck_id: 1,
+                deck_hash: "abc".to_string(),
+                deck_name: "Anatomy".to_string(),
+                author_username: "bob".to_string(),
+                author_user_id: Some(2),
+                rationale: "Content error".to_string(),
+                commit_info: "Typo".to_string(),
+                submitted_at: "2026-12-15 10:00".to_string(),
+                is_pending: false,
+            },
+        );
+        ch_ctx.insert(
+            "audit_entries",
+            &vec![CommitAuditEntry {
+                id: 1,
+                event_type: "commit_denied".to_string(),
+                label: "Commit Declined".to_string(),
+                tone: "denied".to_string(),
+                actor_username: Some("alice".to_string()),
+                actor_username_url: Some("alice".to_string()),
+                reason: Some("Missing source".to_string()),
+                silent: false,
+                affected_notes: 1,
+                created_at: "2026-12-16 11:00:00".to_string(),
+            }],
+        );
+        ch_ctx.insert(
+            "notes",
+            &vec![CommitHistoryNote {
+                note_id: 99,
+                note_exists: true,
+                min_version: 1,
+                max_version: 2,
+                event_types: vec!["field_updated".to_string()],
+                events: vec![CommitHistoryEvent {
+                    id: 10,
+                    version: 2,
+                    event_type: "field_updated".to_string(),
+                    actor_username: Some("alice".to_string()),
+                    actor_username_url: Some("alice".to_string()),
+                    created_at: "2026-12-16 11:00:00".to_string(),
+                    approved: Some(true),
+                    old_value: None,
+                    new_value: None,
+                    old_human: Some("<b>Old</b>".to_string()),
+                    new_human: Some("<b>New</b>".to_string()),
+                    diff_html: Some(
+                        "<b><del data-diff>Old</del><ins data-diff>New</ins></b>".to_string(),
+                    ),
+                    field_name: Some("Front".to_string()),
+                    denial_reason: None,
+                    denial_silent: false,
+                    snapshot_field_count: None,
+                    snapshot_tags: None,
+                    snapshot_fields: None,
+                }],
+                field_added: 0,
+                field_updated: 1,
+                field_removed: 0,
+                tag_added: 0,
+                tag_removed: 0,
+                suggestion_edited: 0,
+                denied_count: 0,
+                moved: false,
+                deleted: false,
+                denied: false,
+            }],
+        );
+        let rendered_ch = tera.render("commit_history.html", &ch_ctx).unwrap();
+        assert!(rendered_ch.contains("Commit Impact #42"));
+        assert!(rendered_ch.contains("Missing source"));
+        assert!(rendered_ch.contains("Showing the first 1,000 recorded events"));
+        assert!(!rendered_ch.contains("style=\""));
+
+        let mut nh_ctx = tera::Context::new();
+        nh_ctx.insert("user", &serde_json::json!({ "username": "owner" }));
+        nh_ctx.insert("note_id", &99_i64);
+        nh_ctx.insert("deck_hash", "abc");
+        nh_ctx.insert("is_maintainer", &true);
+        nh_ctx.insert("actors", &vec!["alice".to_string()]);
+        let nh_event = NoteHistoryEvent {
+            id: 10,
+            version: 1,
+            event_type: "note_created".to_string(),
+            actor_user_id: Some(1),
+            actor_username: Some("alice".to_string()),
+            actor_username_url: Some("alice".to_string()),
+            commit_id: Some(42),
+            approved: Some(true),
+            old_value: None,
+            new_value: None,
+            created_at: "2026-12-16 11:00:00".to_string(),
+            old_human: None,
+            new_human: None,
+            snapshot_field_count: Some(1),
+            snapshot_tags: Some(vec!["anatomy".to_string()]),
+            snapshot_fields: Some(vec![SnapshotField {
+                name: Some("Front".to_string()),
+                content_html: "<b>Hello</b>".to_string(),
+            }]),
+            diff_html: None,
+            field_name: None,
+            denial_reason: None,
+            denial_silent: false,
+        };
+        nh_ctx.insert("events", &vec![nh_event.clone()]);
+        nh_ctx.insert(
+            "groups",
+            &vec![NoteHistoryGroup {
+                commit_id: Some(42),
+                approved: true,
+                denied: true,
+                reviewer_username: Some("alice".to_string()),
+                commit_author: Some("bob".to_string()),
+                commit_rationale: Some("Content error".to_string()),
+                denial_reason: Some("Part declined".to_string()),
+                denial_silent: false,
+                events: vec![nh_event],
+            }],
+        );
+        let rendered_nh = tera.render("note_history.html", &nh_ctx).unwrap();
+        assert!(rendered_nh.contains("Note History #99"));
+        assert!(rendered_nh.contains("Partially Reviewed"));
+        assert!(!rendered_nh.contains("style=\""));
     }
 }

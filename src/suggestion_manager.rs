@@ -4,7 +4,7 @@ use crate::error::Error::{
 };
 use crate::error::NoteNotFoundContext;
 use crate::media_reference_manager;
-use crate::note_history::{self, EventType};
+use crate::note_history::{self, CommitEventInput, CommitEventType, DenialContext, EventType};
 use crate::user::User;
 use crate::{database, note_manager, Return};
 use sentry::Level;
@@ -73,73 +73,142 @@ async fn derive_commit_id(
     Ok(None)
 }
 
-/// Capture a full snapshot of a note (fields with resolved names, tags, notetype,
-/// guid and original note id) before it is hard-deleted, so the denial remains
-/// visible in note history. Returns None if the note row is already gone.
-async fn capture_note_snapshot(
+const MAX_AUDIT_METADATA_NOTE_IDS: usize = 200;
+
+fn build_note_ids_metadata(note_ids: &[i64]) -> serde_json::Value {
+    if note_ids.len() <= MAX_AUDIT_METADATA_NOTE_IDS {
+        serde_json::json!({ "note_ids": note_ids })
+    } else {
+        serde_json::json!({
+            "note_ids": &note_ids[..MAX_AUDIT_METADATA_NOTE_IDS],
+            "note_ids_truncated": true,
+            "total_note_ids": note_ids.len()
+        })
+    }
+}
+
+/// Capture full snapshots of multiple notes in 4 batched queries (`notes`, `notetype_field`,
+/// `fields`, `tags`) before they are hard-deleted, preserving the input order of `note_ids`.
+async fn capture_note_snapshots(
     tx: &tokio_postgres::Transaction<'_>,
-    note_id: i64,
-) -> Return<Option<serde_json::Value>> {
-    let note_row = tx
-        .query_opt(
-            "SELECT notetype, guid FROM notes WHERE id = $1",
-            &[&note_id],
+    note_ids: &[i64],
+) -> Return<Vec<(i64, serde_json::Value)>> {
+    use std::collections::{HashMap, HashSet};
+
+    if note_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let note_rows = tx
+        .query(
+            "SELECT id, notetype, guid FROM notes WHERE id = ANY($1)",
+            &[&note_ids],
         )
         .await?;
-    let Some(note_row) = note_row else {
-        return Ok(None);
-    };
-    let notetype_id: i64 = note_row.get(0);
-    let guid: Option<String> = note_row.get(1);
+    if note_rows.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    // Resolve field names from the notetype definition
+    let mut notes_meta: HashMap<i64, (i64, Option<String>)> =
+        HashMap::with_capacity(note_rows.len());
+    let mut notetype_set: HashSet<i64> = HashSet::new();
+    for r in note_rows {
+        let nid: i64 = r.get(0);
+        let nt: i64 = r.get(1);
+        let guid: Option<String> = r.get(2);
+        notetype_set.insert(nt);
+        notes_meta.insert(nid, (nt, guid));
+    }
+
+    let notetype_ids: Vec<i64> = notetype_set.into_iter().collect();
     let name_rows = tx
         .query(
-            "SELECT position, name FROM notetype_field WHERE notetype = $1",
-            &[&notetype_id],
+            "SELECT notetype, position, name FROM notetype_field WHERE notetype = ANY($1)",
+            &[&notetype_ids],
         )
         .await?;
-    let mut names: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+    let mut field_names: HashMap<(i64, u32), String> = HashMap::with_capacity(name_rows.len());
     for r in name_rows {
-        let pos: u32 = r.get(0);
-        let name: String = r.get(1);
-        names.insert(pos, name);
+        let nt: i64 = r.get(0);
+        let pos: u32 = r.get(1);
+        let name: String = r.get(2);
+        field_names.insert((nt, pos), name);
     }
 
     let field_rows = tx
         .query(
-            "SELECT position, content FROM fields WHERE note = $1 ORDER BY position",
-            &[&note_id],
+            "SELECT note, position, content FROM fields WHERE note = ANY($1) ORDER BY note, position",
+            &[&note_ids],
         )
         .await?;
-    let mut fields_json = Vec::with_capacity(field_rows.len());
+    let mut fields_by_note: HashMap<i64, Vec<serde_json::Value>> = HashMap::new();
     for fr in field_rows {
-        let pos: u32 = fr.get(0);
-        let content: String = fr.get(1);
-        fields_json.push(serde_json::json!({
-            "position": pos,
-            "name": names.get(&pos).cloned().unwrap_or_default(),
-            "content": cleanser::clean(&content),
-        }));
+        let nid: i64 = fr.get(0);
+        let pos: u32 = fr.get(1);
+        let content: String = fr.get(2);
+        let name = notes_meta
+            .get(&nid)
+            .and_then(|(nt, _)| field_names.get(&(*nt, pos)))
+            .cloned()
+            .unwrap_or_default();
+        fields_by_note
+            .entry(nid)
+            .or_default()
+            .push(serde_json::json!({
+                "position": pos,
+                "name": name,
+                "content": cleanser::clean(&content),
+            }));
     }
 
     let tag_rows = tx
-        .query("SELECT content FROM tags WHERE note = $1", &[&note_id])
+        .query(
+            "SELECT note, content FROM tags WHERE note = ANY($1)",
+            &[&note_ids],
+        )
         .await?;
-    let mut tags_json = Vec::with_capacity(tag_rows.len());
+    let mut tags_by_note: HashMap<i64, Vec<String>> = HashMap::new();
     for tr in tag_rows {
-        if let Some(c) = tr.get::<_, Option<String>>(0) {
-            tags_json.push(cleanser::clean(&c));
+        let nid: i64 = tr.get(0);
+        if let Some(c) = tr.get::<_, Option<String>>(1) {
+            tags_by_note
+                .entry(nid)
+                .or_default()
+                .push(cleanser::clean(&c));
         }
     }
 
-    Ok(Some(serde_json::json!({
-        "note_id": note_id,
-        "notetype": notetype_id,
-        "guid": guid,
-        "fields": fields_json,
-        "tags": tags_json,
-    })))
+    let mut out = Vec::with_capacity(notes_meta.len());
+    for &nid in note_ids {
+        if let Some((notetype_id, guid)) = notes_meta.remove(&nid) {
+            let fields_json = fields_by_note.remove(&nid).unwrap_or_default();
+            let tags_json = tags_by_note.remove(&nid).unwrap_or_default();
+            out.push((
+                nid,
+                serde_json::json!({
+                    "note_id": nid,
+                    "notetype": notetype_id,
+                    "guid": guid,
+                    "fields": fields_json,
+                    "tags": tags_json,
+                }),
+            ));
+        }
+    }
+
+    Ok(out)
+}
+
+/// Capture a full snapshot of a single note before it is hard-deleted.
+async fn capture_note_snapshot(
+    tx: &tokio_postgres::Transaction<'_>,
+    note_id: i64,
+) -> Return<Option<serde_json::Value>> {
+    Ok(capture_note_snapshots(tx, &[note_id])
+        .await?
+        .into_iter()
+        .next()
+        .map(|(_, snap)| snap))
 }
 
 pub async fn is_authorized_with_client(
@@ -181,17 +250,53 @@ pub async fn is_authorized(db_state: &database::AppState, user: &User, deck: i64
     is_authorized_with_client(&*client, user, deck).await
 }
 
+async fn deck_display_path(tx: &tokio_postgres::Transaction<'_>, deck_id: i64) -> Return<String> {
+    let row = tx
+        .query_opt(
+            "SELECT COALESCE(NULLIF(BTRIM(full_path), ''), NULLIF(BTRIM(name), ''), '') FROM decks WHERE id = $1",
+            &[&deck_id],
+        )
+        .await?;
+    Ok(row.map_or_else(|| format!("#{deck_id}"), |r| r.get(0)))
+}
+
+async fn deck_display_paths(
+    tx: &tokio_postgres::Transaction<'_>,
+    deck_ids: &[i64],
+) -> Return<std::collections::HashMap<i64, String>> {
+    let mut map = std::collections::HashMap::new();
+    if deck_ids.is_empty() {
+        return Ok(map);
+    }
+    let rows = tx
+        .query(
+            "SELECT id, COALESCE(NULLIF(BTRIM(full_path), ''), NULLIF(BTRIM(name), ''), '')
+               FROM decks
+              WHERE id = ANY($1)",
+            &[&deck_ids],
+        )
+        .await?;
+    for row in rows {
+        let id: i64 = row.get(0);
+        let path: String = row.get(1);
+        map.insert(id, path);
+    }
+    Ok(map)
+}
+
 // Only used for unreviewed cards to prevent them from being added to the deck. Existing cards should use mark_note_deleted instead
 pub async fn delete_card(
     db_state: &database::AppState,
     note_id: i64,
     user: User,
+    denial: Option<&DenialContext<'_>>,
 ) -> Return<String> {
-    let client = database::client(db_state).await?;
+    let mut client = database::client(db_state).await?;
+    let tx = client.transaction().await?;
 
-    let q_guid = client
+    let q_guid = tx
         .query(
-            "Select human_hash, id from decks where id = (select deck from notes where id = $1)",
+            "SELECT human_hash, id FROM decks WHERE id = (SELECT deck FROM notes WHERE id = $1)",
             &[&note_id],
         )
         .await?;
@@ -201,16 +306,50 @@ pub async fn delete_card(
     let guid: String = q_guid[0].get(0);
     let deck_id: i64 = q_guid[0].get(1);
 
-    let access = is_authorized_with_client(&*client, &user, deck_id).await?;
+    let access = is_authorized_with_client(&tx, &user, deck_id).await?;
     if !access {
         return Err(Unauthorized);
     }
 
-    client
-        .query("DELETE FROM notes WHERE id = $1", &[&note_id])
+    let commit_id = derive_commit_id(&tx, note_id).await?;
+    let snapshot = capture_note_snapshot(&tx, note_id).await?;
+
+    tx.execute("DELETE FROM notes WHERE id = $1", &[&note_id])
         .await?;
 
-    // Clean up media references should be unnecessary since the card is deleted with cascade and we have a oreign key
+    let deny_meta = note_history::build_denial_metadata_json(denial);
+    if let Some(snap) = snapshot {
+        note_history::log_orphan_event(
+            &tx,
+            EventType::NoteDenied,
+            Some(&snap),
+            deny_meta.as_ref(),
+            Some(user.id()),
+            commit_id,
+            Some(false),
+        )
+        .await?;
+    }
+
+    if let Some(cid) = commit_id {
+        let meta = serde_json::json!({"note_ids": [note_id]});
+        note_history::log_commit_event(
+            &tx,
+            &CommitEventInput {
+                commit_id: cid,
+                deck_id,
+                actor_user_id: Some(user.id()),
+                event_type: CommitEventType::NotesDenied,
+                reason: denial.and_then(|d| d.reason),
+                silent: denial.is_some_and(|d| d.silent),
+                affected_notes: 1,
+                metadata: Some(&meta),
+            },
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
 
     Ok(guid)
 }
@@ -221,6 +360,7 @@ pub async fn approve_card(
     note_id: i64,
     user: &User,
     bulk: bool,
+    explicit_commit_id: Option<i32>,
 ) -> Return<String> {
     let q_guid = tx
         .query(
@@ -304,16 +444,21 @@ pub async fn approve_card(
     )
     .await?;
 
+    let effective_commit_id = match explicit_commit_id {
+        Some(cid) => Some(cid),
+        None => derive_commit_id(tx, note_id).await?,
+    };
+
     if !was_reviewed {
-        // Only emit baseline NoteCreated if the note has no prior events (fresh approval)
+        // Only emit baseline NoteCreated if no NoteCreated event exists yet
+        // (prior maintainer suggestion edits on the unreviewed note must not suppress NoteCreated).
         let prior = tx
             .query(
-                "SELECT 1 FROM note_events WHERE note_id = $1 LIMIT 1",
+                "SELECT 1 FROM note_events WHERE note_id = $1 AND event_type = 'note_created' LIMIT 1",
                 &[&note_id],
             )
             .await?;
         if prior.is_empty() {
-            let commit_id = derive_commit_id(tx, note_id).await?;
             // Build snapshot of reviewed fields/tags after approval
             let field_rows = tx.query(
                 "SELECT position, content FROM fields WHERE note = $1 AND reviewed = true ORDER BY position",
@@ -342,15 +487,47 @@ pub async fn approve_card(
                 "fields": fields_json,
                 "tags": tags_json
             });
-            let _ = note_history::log_event(
+            note_history::log_event(
                 tx,
                 note_id,
                 EventType::NoteCreated,
                 None,
                 Some(&snapshot),
                 Some(user.id()),
-                commit_id,
+                effective_commit_id,
                 Some(true),
+            )
+            .await?;
+        }
+    }
+
+    if !bulk {
+        if let Some(cid) = effective_commit_id {
+            note_history::log_event(
+                tx,
+                note_id,
+                EventType::CommitApprovedEffect,
+                Some(&serde_json::json!({"commit_state": "pending"})),
+                Some(&serde_json::json!({"commit_state": "approved"})),
+                Some(user.id()),
+                Some(cid),
+                Some(true),
+            )
+            .await?;
+
+            let meta = serde_json::json!({"note_ids": [note_id]});
+            note_history::log_commit_event(
+                tx,
+                &CommitEventInput {
+                    commit_id: cid,
+                    deck_id,
+                    actor_user_id: Some(user.id()),
+                    event_type: CommitEventType::NotesApproved,
+                    reason: None,
+                    silent: false,
+                    affected_notes: 1,
+                    metadata: Some(&meta),
+                },
             )
             .await?;
         }
@@ -382,10 +559,11 @@ pub async fn deny_note_move_request(
     tx: &tokio_postgres::Transaction<'_>,
     move_id: i32,
     actor_user_id: i32,
+    denial: Option<&DenialContext<'_>>,
 ) -> Return<String> {
     let rows = tx
         .query(
-            "SELECT note, target_deck, commit FROM note_move_suggestions WHERE id = $1",
+            "SELECT note, original_deck, target_deck, commit FROM note_move_suggestions WHERE id = $1",
             &[&move_id],
         )
         .await?;
@@ -395,19 +573,38 @@ pub async fn deny_note_move_request(
     }
 
     let note_id: i64 = rows[0].get(0);
-    let target: i64 = rows[0].get(1);
-    let commit_id: Option<i32> = rows[0].get(2);
+    let original_deck: Option<i64> = rows[0].get(1);
+    let target: i64 = rows[0].get(2);
+    let commit_id: Option<i32> = rows[0].get(3);
+
+    let from_deck_id = match original_deck {
+        Some(id) => id,
+        None => tx
+            .query_one("SELECT deck FROM notes WHERE id = $1", &[&note_id])
+            .await?
+            .get(0),
+    };
+    let from_path = deck_display_path(tx, from_deck_id).await?;
+    let to_path = deck_display_path(tx, target).await?;
+
     tx.query(
         "DELETE FROM note_move_suggestions WHERE id = $1",
         &[&move_id],
     )
     .await?;
-    let _ = note_history::log_event(
+
+    let deny_meta = note_history::build_denial_metadata_json(denial);
+    note_history::log_event(
         tx,
         note_id,
         EventType::SuggestionDenied,
-        Some(&serde_json::json!({"type":"move","target_deck": target})),
-        None,
+        Some(&serde_json::json!({
+            "type": "move",
+            "from": from_path,
+            "to": to_path,
+            "target_deck": target
+        })),
+        deny_meta.as_ref(),
         Some(actor_user_id),
         commit_id,
         Some(false),
@@ -420,6 +617,7 @@ pub async fn deny_tag_change(
     tx: &tokio_postgres::Transaction<'_>,
     tag_id: i64,
     actor_user_id: i32,
+    denial: Option<&DenialContext<'_>>,
 ) -> Return<String> {
     let rows = tx
         .query(
@@ -446,12 +644,13 @@ pub async fn deny_tag_change(
             "suggestion": true
         })
     });
-    let _ = note_history::log_event(
+    let deny_meta = note_history::build_denial_metadata_json(denial);
+    note_history::log_event(
         tx,
         note_id,
         EventType::TagChangeDenied,
         old_json.as_ref(),
-        None,
+        deny_meta.as_ref(),
         Some(actor_user_id),
         commit_id,
         Some(false),
@@ -465,6 +664,7 @@ pub async fn deny_field_change(
     tx: &tokio_postgres::Transaction<'_>,
     field_id: i64,
     actor_user_id: i32,
+    denial: Option<&DenialContext<'_>>,
 ) -> Return<String> {
     // Load target field details
     let row_opt = tx
@@ -547,12 +747,13 @@ pub async fn deny_field_change(
         "had_current": current_content.is_some()
     });
 
-    let _ = note_history::log_event(
+    let deny_meta = note_history::build_denial_metadata_json(denial);
+    note_history::log_event(
         tx,
         note_id,
         EventType::FieldChangeDenied,
         Some(&old_value),
-        None,
+        deny_meta.as_ref(),
         Some(actor_user_id),
         commit_id,
         Some(false),
@@ -599,16 +800,8 @@ pub async fn approve_move_note_request(
         .await?;
     let old_deck: i64 = old_deck_row.get(0);
 
-    // Get deck names (consider paths instead?) for human-readable event logging
-    let old_deck_path_row = tx
-        .query_one("SELECT name FROM decks WHERE id = $1", &[&old_deck])
-        .await?;
-    let old_deck_path: String = old_deck_path_row.get(0);
-
-    let new_deck_path_row = tx
-        .query_one("SELECT name FROM decks WHERE id = $1", &[&target_deck])
-        .await?;
-    let new_deck_path: String = new_deck_path_row.get(0);
+    let old_deck_path = deck_display_path(tx, old_deck).await?;
+    let new_deck_path = deck_display_path(tx, target_deck).await?;
 
     tx.execute(
         "UPDATE notes SET deck = $1 WHERE id = $2",
@@ -1058,7 +1251,7 @@ pub struct FieldSuggestionResult {
 }
 
 /// Create a tag suggestion (addition or removal) for a note within a commit.
-/// Returns the new tag ID on success.
+/// Returns `(tag_id, newly_created)` on success.
 pub async fn create_tag_suggestion(
     tx: &tokio_postgres::Transaction<'_>,
     note_id: i64,
@@ -1067,9 +1260,7 @@ pub async fn create_tag_suggestion(
     action: bool,
     actor_user_id: i32,
     client_ip: &str,
-) -> Return<i64> {
-    use crate::note_history::{self, EventType};
-
+) -> Return<(i64, bool)> {
     // Validate note exists
     let note_row = tx
         .query_opt(
@@ -1096,7 +1287,7 @@ pub async fn create_tag_suggestion(
         )
         .await?;
     if let Some(row) = existing {
-        return Ok(row.get(0)); // Return existing tag ID
+        return Ok((row.get(0), false)); // Return existing tag ID
     }
 
     // Insert new tag suggestion
@@ -1108,28 +1299,23 @@ pub async fn create_tag_suggestion(
         .await?
         .get(0);
 
-    // Log the event
-    let _ = note_history::log_event(
+    // Log the maintainer suggestion edit event cleanly (distinct from live TagAdded/TagRemoved)
+    note_history::log_event(
         tx,
         note_id,
-        if action {
-            EventType::TagAdded
-        } else {
-            EventType::TagRemoved
-        },
+        EventType::SuggestionTagAdded,
         None,
         Some(&serde_json::json!({
             "content": content,
-            "action": action,
-            "suggestion": true
+            "action": action
         })),
         Some(actor_user_id),
         Some(commit_id),
-        Some(false),
+        None,
     )
-    .await;
+    .await?;
 
-    Ok(tag_id)
+    Ok((tag_id, true))
 }
 
 /// Batch create or update field suggestions for a note.
@@ -1145,8 +1331,6 @@ pub async fn batch_create_or_update_field_suggestions(
     actor_user_id: i32,
     client_ip: &str,
 ) -> Return<Vec<FieldSuggestionResult>> {
-    use crate::note_history::{self, EventType};
-
     // Get note info
     let note_row = tx
         .query_opt(
@@ -1243,7 +1427,8 @@ pub async fn batch_create_or_update_field_suggestions(
         let new_content = cleanser::clean(&cleaned_content_r);
 
         // Get the baseline (reviewed content for this position)
-        let reviewed_content = reviewed_map.get(&position).cloned().unwrap_or_default();
+        let reviewed_content_raw = reviewed_map.get(&position).cloned().unwrap_or_default();
+        let reviewed_content = cleanser::clean(&reviewed_content_raw);
 
         // Check if there's an existing suggestion for this commit
         if let Some((existing_id, existing_content)) = suggestion_map.get(&position) {
@@ -1265,22 +1450,24 @@ pub async fn batch_create_or_update_field_suggestions(
                 tx.execute("DELETE FROM fields WHERE id = $1", &[existing_id])
                     .await?;
 
-                // Log the removal
-                let _ = note_history::log_event(
+                // Log reverting the pending suggestion back to reviewed content
+                note_history::log_event(
                     tx,
                     note_id,
-                    EventType::FieldRemoved,
+                    EventType::SuggestionFieldReverted,
                     Some(&serde_json::json!({
                         "position": position,
-                        "content": old_clean,
-                        "suggestion_removed": true
+                        "content": old_clean
                     })),
-                    None,
+                    Some(&serde_json::json!({
+                        "position": position,
+                        "content": reviewed_content
+                    })),
                     Some(actor_user_id),
                     Some(commit_id),
                     None,
                 )
-                .await;
+                .await?;
 
                 results.push(FieldSuggestionResult {
                     position,
@@ -1298,26 +1485,25 @@ pub async fn batch_create_or_update_field_suggestions(
                 )
                 .await?;
 
-                // Log the update
-                let _ = note_history::log_event(
+                // Log the maintainer edit (before -> after) cleanly
+                note_history::log_event(
                     tx,
                     note_id,
-                    EventType::FieldUpdated,
+                    EventType::SuggestionFieldEdited,
                     Some(&serde_json::json!({
                         "position": position,
                         "content": old_clean,
-                        "suggestion_update": true
+                        "reviewed_content": reviewed_content
                     })),
                     Some(&serde_json::json!({
                         "position": position,
-                        "content": new_content,
-                        "suggestion_update": true
+                        "content": new_content
                     })),
                     Some(actor_user_id),
                     Some(commit_id),
                     None,
                 )
-                .await;
+                .await?;
 
                 results.push(FieldSuggestionResult {
                     position,
@@ -1349,26 +1535,24 @@ pub async fn batch_create_or_update_field_suggestions(
                 .await?
                 .get(0);
 
-            // Log the creation
-            let _ = note_history::log_event(
+            // Log adding a new field suggestion to the commit
+            note_history::log_event(
                 tx,
                 note_id,
-                EventType::FieldUpdated,
+                EventType::SuggestionFieldAdded,
                 Some(&serde_json::json!({
                     "position": position,
-                    "reviewed_content": reviewed_content,
-                    "suggestion_created": true
+                    "content": reviewed_content
                 })),
                 Some(&serde_json::json!({
                     "position": position,
-                    "content": new_content,
-                    "suggestion_created": true
+                    "content": new_content
                 })),
                 Some(actor_user_id),
                 Some(commit_id),
                 None,
             )
-            .await;
+            .await?;
 
             results.push(FieldSuggestionResult {
                 position,
@@ -1629,6 +1813,7 @@ pub async fn merge_by_note_ids(
     note_ids: &[i64],
     approve: bool,
     user: &User,
+    denial: Option<&DenialContext<'_>>,
 ) -> Return<Vec<BulkNoteResult>> {
     use std::collections::{HashMap, HashSet};
     if note_ids.is_empty() {
@@ -1655,6 +1840,13 @@ pub async fn merge_by_note_ids(
         return Err(Unauthorized);
     }
 
+    let mut seen_note_ids: HashSet<i64> = HashSet::with_capacity(note_ids.len());
+    let unique_note_ids: Vec<i64> = note_ids
+        .iter()
+        .copied()
+        .filter(|id| seen_note_ids.insert(*id))
+        .collect();
+
     // Query all notes affected by this commit to verify the provided note_ids are valid
     let affected_notes_query = r"
         SELECT notes.id, notes.reviewed FROM notes
@@ -1671,7 +1863,7 @@ pub async fn merge_by_note_ids(
         GROUP BY notes.id
     ";
     let valid_notes = client
-        .query(affected_notes_query, &[&commit_id, &note_ids])
+        .query(affected_notes_query, &[&commit_id, &unique_note_ids])
         .await?;
 
     let valid_note_map: HashMap<i64, bool> = valid_notes
@@ -1681,10 +1873,10 @@ pub async fn merge_by_note_ids(
 
     let valid_note_ids: HashSet<i64> = valid_note_map.keys().copied().collect();
 
-    let mut results: Vec<BulkNoteResult> = Vec::with_capacity(note_ids.len());
+    let mut results: Vec<BulkNoteResult> = Vec::with_capacity(unique_note_ids.len());
 
     // Mark notes not part of this commit as failed
-    for &note_id in note_ids {
+    for &note_id in &unique_note_ids {
         if !valid_note_ids.contains(&note_id) {
             results.push(BulkNoteResult {
                 note_id,
@@ -1695,7 +1887,7 @@ pub async fn merge_by_note_ids(
     }
 
     // Process each valid note independently in its own transaction
-    let notes_to_process: Vec<i64> = note_ids
+    let notes_to_process: Vec<i64> = unique_note_ids
         .iter()
         .copied()
         .filter(|id| valid_note_ids.contains(id))
@@ -1706,7 +1898,8 @@ pub async fn merge_by_note_ids(
 
         let tx = client.transaction().await?;
         let result =
-            process_single_note_merge(&tx, commit_id, note_id, is_reviewed, approve, user).await;
+            process_single_note_merge(&tx, commit_id, note_id, is_reviewed, approve, user, denial)
+                .await;
 
         match result {
             Ok(()) => {
@@ -1742,6 +1935,33 @@ pub async fn merge_by_note_ids(
         .map(|r| r.note_id)
         .collect();
     if !succeeded_ids.is_empty() {
+        let audit_tx = client.transaction().await?;
+        let meta = build_note_ids_metadata(&succeeded_ids);
+        let affected_count = i32::try_from(succeeded_ids.len()).unwrap_or(i32::MAX);
+        note_history::log_commit_event(
+            &audit_tx,
+            &CommitEventInput {
+                commit_id,
+                deck_id,
+                actor_user_id: Some(user.id()),
+                event_type: if approve {
+                    CommitEventType::NotesApproved
+                } else {
+                    CommitEventType::NotesDenied
+                },
+                reason: if approve {
+                    None
+                } else {
+                    denial.and_then(|d| d.reason)
+                },
+                silent: !approve && denial.is_some_and(|d| d.silent),
+                affected_notes: affected_count,
+                metadata: Some(&meta),
+            },
+        )
+        .await?;
+        audit_tx.commit().await?;
+
         let state_clone = db_state.clone();
         tokio::spawn(async move {
             if let Err(e) = media_reference_manager::update_media_references_for_commit(
@@ -1768,6 +1988,7 @@ async fn process_single_note_merge(
     is_reviewed: bool,
     approve: bool,
     user: &User,
+    denial: Option<&DenialContext<'_>>,
 ) -> Return<()> {
     // Get tags for this note in this commit
     let affected_tags: Vec<i64> = tx
@@ -1803,11 +2024,13 @@ async fn process_single_note_merge(
     // Check for move suggestion
     let move_row = tx
         .query(
-            "SELECT note, target_deck FROM note_move_suggestions WHERE commit = $1 AND note = $2",
+            "SELECT note, original_deck, target_deck FROM note_move_suggestions WHERE commit = $1 AND note = $2",
             &[&commit_id, &note_id],
         )
         .await?;
-    let move_suggestion: Option<(i64, i64)> = move_row.first().map(|row| (row.get(0), row.get(1)));
+    let move_suggestion: Option<(i64, Option<i64>, i64)> = move_row
+        .first()
+        .map(|row| (row.get(0), row.get(1), row.get(2)));
 
     if approve {
         // Process tags
@@ -1823,18 +2046,19 @@ async fn process_single_note_merge(
 
         // Process deletion
         if has_deletion {
-            note_manager::mark_note_deleted(tx, note_id, user.clone(), true).await?;
+            note_manager::mark_note_deleted(tx, note_id, user.clone(), true, Some(commit_id))
+                .await?;
         }
 
         // Process move
-        if let Some((_, target_deck)) = move_suggestion {
+        if let Some((_, _, target_deck)) = move_suggestion {
             approve_move_note_request(tx, note_id, target_deck, false, Some(commit_id), user.id())
                 .await?;
         }
 
         // If note is unreviewed, approve it
         if !is_reviewed {
-            approve_card(tx, note_id, user, true).await?;
+            approve_card(tx, note_id, user, true, Some(commit_id)).await?;
         }
 
         // Collect and update timestamps
@@ -1851,7 +2075,7 @@ async fn process_single_note_merge(
         update_notes_timestamps(tx, &bump).await?;
 
         // Log approval event
-        let _ = note_history::log_event(
+        note_history::log_event(
             tx,
             note_id,
             EventType::CommitApprovedEffect,
@@ -1861,16 +2085,18 @@ async fn process_single_note_merge(
             Some(commit_id),
             Some(true),
         )
-        .await;
+        .await?;
     } else {
+        let deny_meta = note_history::build_denial_metadata_json(denial);
+
         // Deny path
         if is_reviewed {
             // For reviewed notes, deny individual suggestions
             for tag_id in &affected_tags {
-                deny_tag_change(tx, *tag_id, user.id()).await?;
+                deny_tag_change(tx, *tag_id, user.id(), denial).await?;
             }
             for field_id in &affected_fields {
-                deny_field_change(tx, *field_id, user.id()).await?;
+                deny_field_change(tx, *field_id, user.id(), denial).await?;
             }
         } else {
             // For unreviewed notes: snapshot, hard-delete, then log a NULL-note
@@ -1879,15 +2105,16 @@ async fn process_single_note_merge(
             tx.execute("DELETE FROM notes WHERE id = $1", &[&note_id])
                 .await?;
             if let Some(snap) = snapshot {
-                let _ = note_history::log_orphan_event(
+                note_history::log_orphan_event(
                     tx,
                     EventType::NoteDenied,
                     Some(&snap),
+                    deny_meta.as_ref(),
                     Some(user.id()),
                     Some(commit_id),
                     Some(false),
                 )
-                .await;
+                .await?;
             }
         }
 
@@ -1898,31 +2125,82 @@ async fn process_single_note_merge(
                 &[&commit_id, &note_id],
             )
             .await?;
+            if is_reviewed {
+                note_history::log_event(
+                    tx,
+                    note_id,
+                    EventType::SuggestionDenied,
+                    Some(&serde_json::json!({"type": "deletion"})),
+                    deny_meta.as_ref(),
+                    Some(user.id()),
+                    Some(commit_id),
+                    Some(false),
+                )
+                .await?;
+            }
         }
 
         // Clean up move suggestions
-        if let Some((_, target_deck)) = move_suggestion {
+        if let Some((_, original_deck, target_deck)) = move_suggestion {
+            let from_path = if is_reviewed {
+                let from_id = match original_deck {
+                    Some(id) => id,
+                    None => tx
+                        .query_one("SELECT deck FROM notes WHERE id = $1", &[&note_id])
+                        .await?
+                        .get(0),
+                };
+                Some(deck_display_path(tx, from_id).await?)
+            } else {
+                None
+            };
+            let to_path = if is_reviewed {
+                Some(deck_display_path(tx, target_deck).await?)
+            } else {
+                None
+            };
+
             tx.execute(
-                "DELETE FROM note_move_suggestions WHERE note = $1 AND target_deck = $2",
-                &[&note_id, &target_deck],
+                "DELETE FROM note_move_suggestions WHERE commit = $1 AND note = $2 AND target_deck = $3",
+                &[&commit_id, &note_id, &target_deck],
             )
             .await?;
+
+            if is_reviewed {
+                note_history::log_event(
+                    tx,
+                    note_id,
+                    EventType::SuggestionDenied,
+                    Some(&serde_json::json!({
+                        "type": "move",
+                        "from": from_path.unwrap_or_default(),
+                        "to": to_path.unwrap_or_default(),
+                        "target_deck": target_deck
+                    })),
+                    deny_meta.as_ref(),
+                    Some(user.id()),
+                    Some(commit_id),
+                    Some(false),
+                )
+                .await?;
+            }
         }
 
         // Log denial effect for reviewed notes only; unreviewed notes use the
         // NoteDenied tombstone above instead.
         if is_reviewed {
-            let _ = note_history::log_event(
+            let deny_effect = note_history::build_commit_denied_effect_json(denial);
+            note_history::log_event(
                 tx,
                 note_id,
                 EventType::CommitDeniedEffect,
                 Some(&serde_json::json!({"commit_state": "pending"})),
-                Some(&serde_json::json!({"commit_state": "denied"})),
+                Some(&deny_effect),
                 Some(user.id()),
                 Some(commit_id),
                 Some(false),
             )
-            .await;
+            .await?;
         }
     }
 
@@ -1934,6 +2212,7 @@ pub async fn merge_by_commit(
     commit_id: i32,
     approve: bool,
     user: User,
+    denial: Option<&DenialContext<'_>>,
 ) -> Return<Option<i32>> {
     use std::collections::HashSet;
     let mut client = database::client(db_state).await?;
@@ -2044,14 +2323,20 @@ pub async fn merge_by_commit(
     let moved_deck_suggestion = client
         .query(
             "
-            SELECT note, target_deck FROM note_move_suggestions WHERE commit = $1
+            SELECT note, original_deck, target_deck FROM note_move_suggestions WHERE commit = $1
         ",
             &[&commit_id],
         )
         .await?
         .into_iter()
-        .map(|row| (row.get::<_, i64>("note"), row.get::<_, i64>("target_deck")))
-        .collect::<Vec<(i64, i64)>>();
+        .map(|row| {
+            (
+                row.get::<_, i64>("note"),
+                row.get::<_, Option<i64>>("original_deck"),
+                row.get::<_, i64>("target_deck"),
+            )
+        })
+        .collect::<Vec<(i64, Option<i64>, i64)>>();
 
     // The query is very similar to the one /reviews uses
     let next_review_query = r"
@@ -2176,9 +2461,10 @@ pub async fn merge_by_commit(
                     .await?;
             }
             for note in &deleted_notes {
-                note_manager::mark_note_deleted(&tx, *note, user.clone(), true).await?;
+                note_manager::mark_note_deleted(&tx, *note, user.clone(), true, Some(commit_id))
+                    .await?;
             }
-            for (note_id, target_deck) in &moved_deck_suggestion {
+            for (note_id, _, target_deck) in &moved_deck_suggestion {
                 approve_move_note_request(
                     &tx,
                     *note_id,
@@ -2196,7 +2482,7 @@ pub async fn merge_by_commit(
                 let note_id: i64 = row.get(0);
                 let reviewed: bool = row.get(1);
                 if !reviewed {
-                    let _ = approve_card(&tx, note_id, &user, true).await?;
+                    approve_card(&tx, note_id, &user, true, Some(commit_id)).await?;
                 }
                 bump.push(note_id);
             }
@@ -2212,9 +2498,9 @@ pub async fn merge_by_commit(
             if !bump.is_empty() {
                 update_notes_timestamps(&tx, &bump).await?;
             }
-            // Commit approved effect events per affected reviewed note (after operations)
+            // Commit approved effect events per affected note (after operations)
             for nid in &affected_note_ids {
-                let _ = note_history::log_event(
+                note_history::log_event(
                     &tx,
                     *nid,
                     EventType::CommitApprovedEffect,
@@ -2224,34 +2510,50 @@ pub async fn merge_by_commit(
                     Some(commit_id),
                     Some(true),
                 )
-                .await;
+                .await?;
+            }
+
+            if !affected_note_ids.is_empty() {
+                let meta = build_note_ids_metadata(&affected_note_ids);
+                let affected_count = i32::try_from(affected_note_ids.len()).unwrap_or(i32::MAX);
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::CommitApproved,
+                        reason: None,
+                        silent: false,
+                        affected_notes: affected_count,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
             }
         } else {
+            let deny_meta = note_history::build_denial_metadata_json(denial);
+
             // Only deny individual suggestions for reviewed notes; unreviewed notes are removed in bulk below
             for (tag_id, note_id) in &tag_note_pairs {
                 if reviewed_notes.contains(note_id) {
-                    let _ = deny_tag_change(&tx, *tag_id, user.id()).await?;
+                    deny_tag_change(&tx, *tag_id, user.id(), denial).await?;
                 }
             }
             for (field_id, note_id) in &field_note_pairs {
                 if reviewed_notes.contains(note_id) {
-                    let _ = deny_field_change(&tx, *field_id, user.id()).await?;
+                    deny_field_change(&tx, *field_id, user.id(), denial).await?;
                 }
             }
 
-            // Snapshot unreviewed notes, then hard-delete them and log a NULL-note
-            // tombstone per note (cascade handles their suggestion rows).
+            // Snapshot unreviewed notes in 4 batched queries, hard-delete them, then
+            // batch-insert NULL-note tombstones in a single statement.
             let unreviewed_note_ids: Vec<i64> = affected_notes
                 .iter()
                 .filter(|row| !row.get::<usize, bool>(1))
                 .map(|row| row.get::<usize, i64>(0))
                 .collect();
-            let mut snapshots: Vec<(i64, serde_json::Value)> = Vec::new();
-            for nid in &unreviewed_note_ids {
-                if let Some(snap) = capture_note_snapshot(&tx, *nid).await? {
-                    snapshots.push((*nid, snap));
-                }
-            }
+            let snapshots = capture_note_snapshots(&tx, &unreviewed_note_ids).await?;
             if !unreviewed_note_ids.is_empty() {
                 tx.execute(
                     "DELETE FROM notes WHERE id = ANY($1)",
@@ -2259,53 +2561,162 @@ pub async fn merge_by_commit(
                 )
                 .await?;
             }
-            for (_nid, snap) in snapshots {
-                let _ = note_history::log_orphan_event(
+            if !snapshots.is_empty() {
+                let snapshot_values: Vec<serde_json::Value> =
+                    snapshots.into_iter().map(|(_, snap)| snap).collect();
+                note_history::log_orphan_events(
                     &tx,
                     EventType::NoteDenied,
-                    Some(&snap),
+                    &snapshot_values,
+                    deny_meta.as_ref(),
                     Some(user.id()),
                     Some(commit_id),
                     Some(false),
                 )
-                .await;
+                .await?;
             }
             // Clean up commit-level suggestions not tied to unreviewed notes, in batches
             if !deleted_notes.is_empty() {
                 tx.execute(
-                    "DELETE FROM card_deletion_suggestions WHERE note = ANY($1)",
-                    &[&deleted_notes],
+                    "DELETE FROM card_deletion_suggestions WHERE commit = $1 AND note = ANY($2)",
+                    &[&commit_id, &deleted_notes],
                 )
                 .await?;
+                for nid in &deleted_notes {
+                    if reviewed_notes.contains(nid) {
+                        note_history::log_event(
+                            &tx,
+                            *nid,
+                            EventType::SuggestionDenied,
+                            Some(&serde_json::json!({"type": "deletion"})),
+                            deny_meta.as_ref(),
+                            Some(user.id()),
+                            Some(commit_id),
+                            Some(false),
+                        )
+                        .await?;
+                    }
+                }
             }
             if !moved_deck_suggestion.is_empty() {
-                let move_notes: Vec<i64> = moved_deck_suggestion.iter().map(|(n, _)| *n).collect();
+                let missing_orig_notes: Vec<i64> = moved_deck_suggestion
+                    .iter()
+                    .filter(|(nid, orig_deck, _)| {
+                        reviewed_notes.contains(nid) && orig_deck.is_none()
+                    })
+                    .map(|(nid, _, _)| *nid)
+                    .collect();
+                let mut note_deck_map: std::collections::HashMap<i64, i64> =
+                    std::collections::HashMap::new();
+                if !missing_orig_notes.is_empty() {
+                    let rows = tx
+                        .query(
+                            "SELECT id, deck FROM notes WHERE id = ANY($1)",
+                            &[&missing_orig_notes],
+                        )
+                        .await?;
+                    for r in rows {
+                        note_deck_map.insert(r.get(0), r.get(1));
+                    }
+                }
+
+                let mut deck_id_set: HashSet<i64> = HashSet::new();
+                let mut resolved_moves: Vec<(i64, i64, i64)> = Vec::new();
+                for (nid, orig_deck, target_deck) in &moved_deck_suggestion {
+                    if reviewed_notes.contains(nid) {
+                        if let Some(from_id) =
+                            (*orig_deck).or_else(|| note_deck_map.get(nid).copied())
+                        {
+                            deck_id_set.insert(from_id);
+                            deck_id_set.insert(*target_deck);
+                            resolved_moves.push((*nid, from_id, *target_deck));
+                        }
+                    }
+                }
+                let deck_id_vec: Vec<i64> = deck_id_set.into_iter().collect();
+                let path_map = deck_display_paths(&tx, &deck_id_vec).await?;
+                let move_logs: Vec<(i64, String, String, i64)> = resolved_moves
+                    .into_iter()
+                    .map(|(nid, from_id, target_deck)| {
+                        let from_path = path_map
+                            .get(&from_id)
+                            .cloned()
+                            .unwrap_or_else(|| format!("#{from_id}"));
+                        let to_path = path_map
+                            .get(&target_deck)
+                            .cloned()
+                            .unwrap_or_else(|| format!("#{target_deck}"));
+                        (nid, from_path, to_path, target_deck)
+                    })
+                    .collect();
+
+                let move_notes: Vec<i64> =
+                    moved_deck_suggestion.iter().map(|(n, _, _)| *n).collect();
                 let move_targets: Vec<i64> =
-                    moved_deck_suggestion.iter().map(|(_, d)| *d).collect();
+                    moved_deck_suggestion.iter().map(|(_, _, d)| *d).collect();
                 tx.execute(
                     "DELETE FROM note_move_suggestions nms
                      USING unnest($1::bigint[], $2::bigint[]) AS t(note_id, target_deck)
-                     WHERE nms.note = t.note_id AND nms.target_deck = t.target_deck",
-                    &[&move_notes, &move_targets],
+                     WHERE nms.commit = $3 AND nms.note = t.note_id AND nms.target_deck = t.target_deck",
+                    &[&move_notes, &move_targets, &commit_id],
                 )
                 .await?;
-            }
-            // Denial commit events for reviewed notes only; unreviewed notes were
-            // hard-deleted and recorded via NoteDenied tombstones above.
-            for nid in &affected_note_ids {
-                if reviewed_notes.contains(nid) {
-                    let _ = note_history::log_event(
+
+                for (nid, from_path, to_path, target_deck) in move_logs {
+                    note_history::log_event(
                         &tx,
-                        *nid,
-                        EventType::CommitDeniedEffect,
-                        Some(&serde_json::json!({"commit_state":"pending"})),
-                        Some(&serde_json::json!({"commit_state":"denied"})),
+                        nid,
+                        EventType::SuggestionDenied,
+                        Some(&serde_json::json!({
+                            "type": "move",
+                            "from": from_path,
+                            "to": to_path,
+                            "target_deck": target_deck
+                        })),
+                        deny_meta.as_ref(),
                         Some(user.id()),
                         Some(commit_id),
                         Some(false),
                     )
-                    .await;
+                    .await?;
                 }
+            }
+            // Denial commit events for reviewed notes only; unreviewed notes were
+            // hard-deleted and recorded via NoteDenied tombstones above.
+            let deny_effect = note_history::build_commit_denied_effect_json(denial);
+            for nid in &affected_note_ids {
+                if reviewed_notes.contains(nid) {
+                    note_history::log_event(
+                        &tx,
+                        *nid,
+                        EventType::CommitDeniedEffect,
+                        Some(&serde_json::json!({"commit_state":"pending"})),
+                        Some(&deny_effect),
+                        Some(user.id()),
+                        Some(commit_id),
+                        Some(false),
+                    )
+                    .await?;
+                }
+            }
+
+            if !affected_note_ids.is_empty() {
+                let meta = build_note_ids_metadata(&affected_note_ids);
+                let affected_count = i32::try_from(affected_note_ids.len()).unwrap_or(i32::MAX);
+                note_history::log_commit_event(
+                    &tx,
+                    &CommitEventInput {
+                        commit_id,
+                        deck_id,
+                        actor_user_id: Some(user.id()),
+                        event_type: CommitEventType::CommitDenied,
+                        reason: denial.and_then(|d| d.reason),
+                        silent: denial.is_some_and(|d| d.silent),
+                        affected_notes: affected_count,
+                        metadata: Some(&meta),
+                    },
+                )
+                .await?;
             }
         }
         Ok(())
@@ -2340,4 +2751,25 @@ pub async fn merge_by_commit(
         return Ok(None);
     }
     Ok(Some(next_review[0].get(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_note_ids_metadata_caps_large_commits() {
+        let small = build_note_ids_metadata(&[1, 2, 3]);
+        assert_eq!(small["note_ids"], serde_json::json!([1, 2, 3]));
+        assert!(small.get("note_ids_truncated").is_none());
+
+        let large_ids: Vec<i64> = (1..=250).collect();
+        let large = build_note_ids_metadata(&large_ids);
+        assert_eq!(
+            large["note_ids"].as_array().unwrap().len(),
+            MAX_AUDIT_METADATA_NOTE_IDS
+        );
+        assert_eq!(large["note_ids_truncated"], true);
+        assert_eq!(large["total_note_ids"], 250);
+    }
 }

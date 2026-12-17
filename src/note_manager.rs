@@ -2,7 +2,7 @@ use crate::cleanser;
 use crate::database;
 use crate::error::Error::{NoteNotFound, Unauthorized};
 use crate::error::NoteNotFoundContext;
-use crate::note_history::{self, EventType};
+use crate::note_history::{self, CommitEventInput, CommitEventType, DenialContext, EventType};
 use crate::structs::{
     FieldSuggestionInfo, FieldsInfo, Note, NoteData, NoteMoveReq, ReviewOverview, TagsInfo,
 };
@@ -499,29 +499,91 @@ pub async fn deny_note_removal_request(
     db_state: &database::AppState,
     note_id: i64,
     user: user::User,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let client = database::client(db_state).await?;
+    denial: Option<&DenialContext<'_>>,
+) -> Return<String> {
+    let mut client = database::client(db_state).await?;
+    let tx = client.transaction().await?;
 
-    let q_guid = client
-        .query("Select deck from notes where id = $1", &[&note_id])
+    let q_guid = tx
+        .query("SELECT deck FROM notes WHERE id = $1", &[&note_id])
         .await?;
     if q_guid.is_empty() {
-        return Err("Note not found (Deny Note Removal Request).".into());
+        return Err(NoteNotFound(NoteNotFoundContext::InvalidData));
     }
     let deck_id: i64 = q_guid[0].get(0);
 
-    let access = suggestion_manager::is_authorized_with_client(&*client, &user, deck_id).await?;
+    let access = suggestion_manager::is_authorized_with_client(&tx, &user, deck_id).await?;
     if !access {
-        return Err("Unauthorized.".into());
+        return Err(Unauthorized);
     }
 
-    client
+    let commit_rows = tx
+        .query(
+            "SELECT DISTINCT commit FROM card_deletion_suggestions WHERE note = $1",
+            &[&note_id],
+        )
+        .await?;
+    let commit_ids: Vec<Option<i32>> = commit_rows.iter().map(|r| r.get(0)).collect();
+
+    let deleted_rows = tx
         .execute(
             "DELETE FROM card_deletion_suggestions WHERE note = $1",
             &[&note_id],
         )
         .await?;
 
+    if deleted_rows > 0 {
+        let deny_meta = note_history::build_denial_metadata_json(denial);
+        let old_json = serde_json::json!({"type": "deletion"});
+
+        if commit_ids.is_empty() {
+            note_history::log_event(
+                &tx,
+                note_id,
+                EventType::SuggestionDenied,
+                Some(&old_json),
+                deny_meta.as_ref(),
+                Some(user.id()),
+                None,
+                Some(false),
+            )
+            .await?;
+        } else {
+            for cid_opt in commit_ids {
+                note_history::log_event(
+                    &tx,
+                    note_id,
+                    EventType::SuggestionDenied,
+                    Some(&old_json),
+                    deny_meta.as_ref(),
+                    Some(user.id()),
+                    cid_opt,
+                    Some(false),
+                )
+                .await?;
+
+                if let Some(cid) = cid_opt {
+                    let meta = serde_json::json!({"type": "deletion", "note_id": note_id});
+                    note_history::log_commit_event(
+                        &tx,
+                        &CommitEventInput {
+                            commit_id: cid,
+                            deck_id,
+                            actor_user_id: Some(user.id()),
+                            event_type: CommitEventType::ItemDenied,
+                            reason: denial.and_then(|d| d.reason),
+                            silent: denial.is_some_and(|d| d.silent),
+                            affected_notes: 1,
+                            metadata: Some(&meta),
+                        },
+                    )
+                    .await?;
+                }
+            }
+        }
+    }
+
+    tx.commit().await?;
     Ok(note_id.to_string())
 }
 
@@ -531,6 +593,7 @@ pub async fn mark_note_deleted(
     note_id: i64,
     user: user::User,
     bulk: bool,
+    commit_id: Option<i32>,
 ) -> Return<String> {
     let q_guid = tx
         .query(
@@ -687,16 +750,36 @@ pub async fn mark_note_deleted(
         suggestion_manager::update_note_timestamp(tx, note_id).await?;
     }
     // Log deletion event (always) - we treat this as a content change.
-    let _ = note_history::log_event(
+    note_history::log_event(
         tx,
         note_id,
         EventType::NoteDeleted,
         Some(&serde_json::json!({"deleted": false})),
         Some(&serde_json::json!({"deleted": true})),
         Some(user.id()),
-        None,
+        commit_id,
         Some(true),
     )
-    .await;
+    .await?;
+
+    if !bulk {
+        if let Some(cid) = commit_id {
+            let meta = serde_json::json!({"type": "deletion", "note_id": note_id});
+            note_history::log_commit_event(
+                tx,
+                &CommitEventInput {
+                    commit_id: cid,
+                    deck_id,
+                    actor_user_id: Some(user.id()),
+                    event_type: CommitEventType::ItemApproved,
+                    reason: None,
+                    silent: false,
+                    affected_notes: 1,
+                    metadata: Some(&meta),
+                },
+            )
+            .await?;
+        }
+    }
     Ok(guid)
 }

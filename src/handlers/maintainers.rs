@@ -9,7 +9,14 @@ use axum::{
 use crate::database::{owned_deck_id, AppState};
 use crate::error::Error;
 use crate::user::User;
-use crate::{maintainer_manager, structs, webhook_manager};
+use crate::{contribution_manager, maintainer_manager, structs, webhook_manager};
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct MaintainerEntry {
+    username: String,
+    username_url: String,
+}
 
 async fn render_maintainers(
     appstate: &Arc<AppState>,
@@ -19,7 +26,13 @@ async fn render_maintainers(
 ) -> impl IntoResponse {
     // Get Maintainers by deck id
     let maintainers = match maintainer_manager::get_maintainers(appstate, deck_id).await {
-        Ok(maintainers) => maintainers,
+        Ok(maintainers) => maintainers
+            .into_iter()
+            .map(|username| MaintainerEntry {
+                username_url: contribution_manager::url_path_segment(&username),
+                username,
+            })
+            .collect::<Vec<_>>(),
         Err(e) => {
             tracing::warn!(error = %e, deck_id = deck_id, "Failed to get maintainers");
             return Html("Error getting maintainers.".to_string());

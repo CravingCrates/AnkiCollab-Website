@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    {% set page_title = maintainer_username ~ " (Maintainer Activity) — " ~ deck_name %}
+    {% include "header_template.html" %}
+    <link href="/static/plugins/tables/css/datatable/dataTables.bootstrap5.min.css" rel="stylesheet" />
+    <link href="/static/css/deck_insights.css" rel="stylesheet" />
+  </head>
+  {% include "layout_header.html" %}
+
+        <div class="di-page">
+          <header class="di-header">
+            <div class="di-header-main">
+              <nav class="di-breadcrumb" aria-label="Breadcrumb">
+                <a href="/Contributions/{{ deck_hash }}" class="di-crumb-link">
+                  <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                  <span>Contributions for {{ deck_name }}</span>
+                </a>
+                <span class="di-crumb-sep" aria-hidden="true">/</span>
+                <span>Maintainer: {{ maintainer_username }}</span>
+              </nav>
+              <div class="di-title-row">
+                <h1 class="di-title">{{ maintainer_username }}</h1>
+              </div>
+              <p class="di-header-meta mb-0">
+                <span>Maintainer activity on {{ deck_name }}</span>
+                {% if summary.first_action and summary.last_action %}
+                <span aria-hidden="true">&middot;</span>
+                <span class="di-num">Active {{ summary.first_action }} &ndash; {{ summary.last_action }}</span>
+                {% elif summary.last_action %}
+                <span aria-hidden="true">&middot;</span>
+                <span class="di-num">Latest action {{ summary.last_action }}</span>
+                {% endif %}
+                <span aria-hidden="true">&middot;</span>
+                <span>Visible only to deck owner &amp; maintainers</span>
+              </p>
+            </div>
+            <div class="di-header-actions">
+              <span class="di-pill di-pill-neutral">
+                <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                <span>Private Audit Log</span>
+              </span>
+            </div>
+          </header>
+
+          <section class="di-kpi-grid" aria-label="Maintainer summary metrics">
+            <article class="di-kpi-card">
+              <span class="di-kpi-label">Reviewed</span>
+              <div class="di-kpi-value-row">
+                <span class="di-kpi-value">{{ summary.reviewed }}</span>
+              </div>
+              <p class="di-kpi-sub mb-0">
+                <span class="di-num">{{ summary.reviewed_30d }}</span> in the last 30 days
+              </p>
+            </article>
+
+            <article class="di-kpi-card">
+              <span class="di-kpi-label">Accepted</span>
+              <div class="di-kpi-value-row">
+                <span class="di-kpi-value">{{ summary.accepted }}</span>
+              </div>
+              <p class="di-kpi-sub mb-0">
+                {% if summary.acceptance_ratio is not none %}<span class="di-num">{{ (summary.acceptance_ratio * 100) | round(precision=0) }}%</span> of reviewed &middot; {% endif %}Suggestions approved
+              </p>
+            </article>
+
+            <article class="di-kpi-card">
+              <span class="di-kpi-label">Declined</span>
+              <div class="di-kpi-value-row">
+                <span class="di-kpi-value">{{ summary.declined }}</span>
+              </div>
+              <p class="di-kpi-sub mb-0">
+                <span class="di-num">{{ summary.declined_with_reason }}</span> with reason{% if summary.declined_silent > 0 %} &middot; <span class="di-num">{{ summary.declined_silent }}</span> silent{% endif %}
+              </p>
+            </article>
+
+            <article class="di-kpi-card">
+              <span class="di-kpi-label">Suggestion Edits</span>
+              <div class="di-kpi-value-row">
+                <span class="di-kpi-value">{{ summary.edited }}</span>
+              </div>
+              <p class="di-kpi-sub mb-0">Commits modified before or during review</p>
+            </article>
+          </section>
+
+          <section class="di-card" aria-labelledby="maintainer-activity-heading">
+            <div class="di-card-head">
+              <div>
+                <h2 id="maintainer-activity-heading" class="di-card-title">Maintainer Actions</h2>
+                <p class="di-card-subtitle">
+                  Every suggestion accepted, declined (including silent denials and reasons), or edited by {{ maintainer_username }} on this deck and its subdecks.
+                </p>
+              </div>
+              <div class="di-segmented" role="group" aria-label="Filter maintainer actions">
+                <a class="di-seg-item {% if filter == "all" %}is-active{% endif %}" href="/Contributions/{{ deck_hash }}/maintainer/{{ maintainer_username_url }}?filter=all"{% if filter == "all" %} aria-current="true"{% endif %}>All</a>
+                <a class="di-seg-item {% if filter == "accepted" %}is-active{% endif %}" href="/Contributions/{{ deck_hash }}/maintainer/{{ maintainer_username_url }}?filter=accepted"{% if filter == "accepted" %} aria-current="true"{% endif %}>Accepted</a>
+                <a class="di-seg-item {% if filter == "denied" %}is-active{% endif %}" href="/Contributions/{{ deck_hash }}/maintainer/{{ maintainer_username_url }}?filter=denied"{% if filter == "denied" %} aria-current="true"{% endif %}>Declined</a>
+                <a class="di-seg-item {% if filter == "edited" %}is-active{% endif %}" href="/Contributions/{{ deck_hash }}/maintainer/{{ maintainer_username_url }}?filter=edited"{% if filter == "edited" %} aria-current="true"{% endif %}>Edited</a>
+              </div>
+            </div>
+
+            {% if activity | length > 0 %}
+            <div class="di-table-wrap" tabindex="0" role="region" aria-labelledby="maintainer-activity-heading">
+              <table id="maintainerActivityOverview" class="table di-table">
+                <caption class="visually-hidden">Suggestions reviewed or edited by {{ maintainer_username }} on {{ deck_name }}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Commit</th>
+                    <th scope="col">Author</th>
+                    <th scope="col">Category &amp; Details</th>
+                    <th scope="col">Actions, Reasons &amp; Edits</th>
+                    <th scope="col">Last Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for item in activity %}
+                  <tr>
+                    <th scope="row" class="fw-semibold di-num">
+                      <a href="/commit_history/{{ item.commit_id }}">#{{ item.commit_id }}</a>
+                      {% if item.open %}
+                      <div class="di-commit-sublink">
+                        <a href="/commit/{{ item.commit_id }}">Open review</a>
+                      </div>
+                      {% endif %}
+                    </th>
+                    <td>{{ item.author_username }}</td>
+                    <td>
+                      <div class="fw-semibold">{{ item.rationale }}</div>
+                      <div class="di-cell-meta">{{ item.deck_name }} &middot; {{ item.submitted_at }}</div>
+                      {% if item.info %}
+                      <div class="di-cell-note">{{ item.info }}</div>
+                      {% endif %}
+                    </td>
+                    <td>
+                      <div class="di-action-pills">
+                        {% if item.accepted %}
+                        <span class="di-pill di-pill-success">
+                          <i class="fa-solid fa-check" aria-hidden="true"></i>
+                          <span>Accepted</span>
+                        </span>
+                        {% endif %}
+                        {% if item.declined %}
+                        <span class="di-pill di-pill-danger">
+                          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                          <span>Declined</span>
+                        </span>
+                        {% endif %}
+                        {% if item.silent_denial %}
+                        <span class="di-pill di-pill-warning">
+                          <i class="fa-solid fa-eye-slash" aria-hidden="true"></i>
+                          <span>Silent</span>
+                        </span>
+                        {% endif %}
+                        {% if item.edited %}
+                        <span class="di-pill di-pill-accent">
+                          <i class="fa-solid fa-pen" aria-hidden="true"></i>
+                          <span>Edited</span>
+                        </span>
+                        {% endif %}
+                      </div>
+
+                      {% if item.denial_reasons | length > 0 %}
+                      <div class="di-reason-list">
+                        {% for dr in item.denial_reasons %}
+                        <blockquote class="di-reason-quote">
+                          <span class="di-reason-label">{% if dr.silent %}Silent denial reason:{% else %}Denial reason:{% endif %}</span>
+                          <span>{{ dr.reason }}</span>
+                        </blockquote>
+                        {% endfor %}
+                      </div>
+                      {% endif %}
+
+                      {% if item.edits | length > 0 %}
+                      <details class="di-disclosure di-edit-disclosure">
+                        <summary>View {{ item.edits | length }} suggestion edit{% if item.edits | length != 1 %}s{% endif %} (before &amp; after)</summary>
+                        <div class="di-disclosure-body di-edit-list">
+                          {% for edit in item.edits %}
+                          <div class="di-edit-item" data-context-type="note" data-note-id="{{ edit.note_id }}" data-note-exists="{% if edit.note_id > 0 %}true{% else %}false{% endif %}">
+                            <div class="di-edit-item-head">
+                              <span class="fw-semibold">{{ edit.label }}</span>
+                              {% if edit.field_name %}
+                              <span class="di-pill di-pill-neutral">{{ edit.field_name }}</span>
+                              {% endif %}
+                              {% if edit.note_id > 0 %}
+                              <a href="/note_history/{{ edit.note_id }}" class="di-num">Note #{{ edit.note_id }}</a>
+                              {% endif %}
+                              <span class="di-cell-meta di-num">{{ edit.created_at }}</span>
+                            </div>
+                            {% if edit.event_type == "suggestion_tag_added" %}
+                            <div class="di-edit-tag">
+                              <span>{{ edit.after_content | default(value="") }}</span>
+                            </div>
+                            {% else %}
+                            <div class="di-diff-pair" data-history-diff="{{ edit.diff_html | default(value='') | escape_html }}">
+                              <div class="di-diff-col di-diff-before">
+                                <div class="di-diff-label">Before</div>
+                                <div class="di-diff-content" data-diff-side="before" data-history-html="{{ edit.before_content | default(value='') | escape_html }}"></div>
+                              </div>
+                              <div class="di-diff-col di-diff-after">
+                                <div class="di-diff-label">After</div>
+                                <div class="di-diff-content" data-diff-side="after" data-history-html="{{ edit.after_content | default(value='') | escape_html }}"></div>
+                              </div>
+                            </div>
+                            {% endif %}
+                          </div>
+                          {% endfor %}
+                          {% if item.edits_truncated %}
+                          <p class="di-cell-meta mb-0">
+                            Showing the first {{ item.edits | length }} edits for this commit.
+                            <a href="/commit_history/{{ item.commit_id }}">View full commit history</a>
+                          </p>
+                          {% endif %}
+                        </div>
+                      </details>
+                      {% endif %}
+                    </td>
+                    <td class="di-num">{{ item.last_acted_at }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <p class="di-card-subtitle mb-0">
+              No matching maintainer activity recorded for {{ maintainer_username }} on this deck.
+            </p>
+            {% endif %}
+
+            {% if activity_truncated %}
+            <p class="di-card-subtitle mb-0 mt-3">Showing the most recent {{ activity | length }} commits.</p>
+            {% endif %}
+          </section>
+        </div>
+
+        {% include "layout_footer.html" %}
+        <script src="/static/plugins/tables/js/datatable/dataTables.bootstrap5.min.js"></script>
+        <script src="/static/js/html_diff_utils.js"></script>
+        <script src="/static/js/image_handling.js"></script>
+        <script src="/static/js/api_service.js"></script>
+        <script src="/static/js/history_render.js"></script>
+        <script src="/static/js/contributions.js"></script>
+  </body>
+</html>
