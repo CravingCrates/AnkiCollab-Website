@@ -188,17 +188,17 @@
                             </div>
                             {% if edit.event_type == "suggestion_tag_added" %}
                             <div class="di-edit-tag">
-                              <span>{{ edit.after_content | default(value="") }}</span>
+                              <span>{{ edit.after_content | default(value="", boolean=true) }}</span>
                             </div>
                             {% else %}
-                            <div class="di-diff-pair" data-history-diff="{{ edit.diff_html | default(value='') | escape_html }}">
+                            <div class="di-diff-pair" data-history-diff="{{ edit.diff_html | default(value='', boolean=true) | escape_html }}">
                               <div class="di-diff-col di-diff-before">
                                 <div class="di-diff-label">Before</div>
-                                <div class="di-diff-content" data-diff-side="before" data-history-html="{{ edit.before_content | default(value='') | escape_html }}"></div>
+                                <div class="di-diff-content" data-diff-side="before" data-history-html="{{ edit.before_content | default(value='', boolean=true) | escape_html }}"></div>
                               </div>
                               <div class="di-diff-col di-diff-after">
                                 <div class="di-diff-label">After</div>
-                                <div class="di-diff-content" data-diff-side="after" data-history-html="{{ edit.after_content | default(value='') | escape_html }}"></div>
+                                <div class="di-diff-content" data-diff-side="after" data-history-html="{{ edit.after_content | default(value='', boolean=true) | escape_html }}"></div>
                               </div>
                             </div>
                             {% endif %}

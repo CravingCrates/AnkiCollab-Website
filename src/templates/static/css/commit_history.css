@@ -647,7 +647,8 @@ body:has(.commit-history-page),
     border-left: 1px solid var(--ac-line-hairline);
 }
 
-.commit-history-page .comparison-label {
+.commit-history-page .comparison-side .comparison-label,
+.commit-history-page .comparison-side:is(.previous, .updated, .current, .denied) .comparison-label {
     font-size: 11px;
     font-weight: 600;
     text-transform: uppercase;
@@ -658,6 +659,7 @@ body:has(.commit-history-page),
 
 .commit-history-page .comparison-content {
     flex: 1 1 auto;
+    margin-top: 0;
     padding: 10px 12px;
     border-radius: var(--ac-radius-control);
     font-size: 14px;
@@ -670,19 +672,44 @@ body:has(.commit-history-page),
 }
 
 .commit-history-page .comparison-side.previous .comparison-content,
-.commit-history-page .comparison-side.denied .comparison-content {
+.commit-history-page .comparison-side.current .comparison-content {
     background: var(--ac-orig-box-bg);
     border: 1px solid var(--ac-orig-box-border);
 }
 
-.commit-history-page .comparison-side.updated .comparison-content {
+.commit-history-page .comparison-side.updated .comparison-content,
+.commit-history-page .comparison-side.denied .comparison-content {
     background: var(--ac-prop-box-bg);
     border: 1px solid var(--ac-prop-box-border);
 }
 
-.commit-history-page .comparison-side.current .comparison-content {
-    background: var(--ac-surface-subtle);
-    border: 1px solid var(--ac-line-hairline);
+.commit-history-page .diff-highlight-ins,
+.commit-history-page .comparison-content ins[data-diff] {
+    background: var(--ac-diff-ins-bg);
+    color: var(--ac-diff-ins-ink);
+    border-radius: 4px;
+    padding: 1px 3px;
+    text-decoration: none !important;
+    font-weight: 500;
+}
+
+.commit-history-page .diff-highlight-del,
+.commit-history-page .comparison-content del[data-diff] {
+    background: var(--ac-diff-del-bg);
+    color: var(--ac-diff-del-ink);
+    border-radius: 4px;
+    padding: 1px 3px;
+    text-decoration: none !important;
+}
+
+.commit-history-page .diff-highlight-block {
+    display: block;
+    padding: 4px 8px;
+}
+
+.commit-history-page :is(li.diff-highlight-ins, li.diff-highlight-del) {
+    display: list-item;
+    padding: 1px 4px;
 }
 
 .commit-history-page .added-content-preview {
@@ -1004,11 +1031,13 @@ body:has(.commit-history-page),
 }
 
 @media (forced-colors: active) {
+    .commit-history-page .diff-highlight-ins,
     .commit-history-page .stat-added,
     .commit-history-page .tag-preview.added {
         outline: 1px solid Highlight;
     }
 
+    .commit-history-page .diff-highlight-del,
     .commit-history-page .stat-removed,
     .commit-history-page .stat-deleted,
     .commit-history-page .tag-preview.removed {

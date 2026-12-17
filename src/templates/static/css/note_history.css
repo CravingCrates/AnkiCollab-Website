@@ -747,7 +747,8 @@ body:has(.note-history-page),
     border-left: 1px solid var(--ac-line-hairline);
 }
 
-.note-history-page .comparison-label {
+.note-history-page .comparison-side .comparison-label,
+.note-history-page .comparison-side:is(.previous, .updated, .current, .denied) .comparison-label {
     font-size: 11px;
     font-weight: 600;
     text-transform: uppercase;
@@ -758,6 +759,7 @@ body:has(.note-history-page),
 
 .note-history-page .comparison-content {
     flex: 1 1 auto;
+    margin-top: 0;
     padding: 10px 12px;
     border-radius: var(--ac-radius-control);
     font-size: 14px;
@@ -770,19 +772,44 @@ body:has(.note-history-page),
 }
 
 .note-history-page .comparison-side.previous .comparison-content,
-.note-history-page .comparison-side.denied .comparison-content {
+.note-history-page .comparison-side.current .comparison-content {
     background: var(--ac-orig-box-bg);
     border: 1px solid var(--ac-orig-box-border);
 }
 
-.note-history-page .comparison-side.updated .comparison-content {
+.note-history-page .comparison-side.updated .comparison-content,
+.note-history-page .comparison-side.denied .comparison-content {
     background: var(--ac-prop-box-bg);
     border: 1px solid var(--ac-prop-box-border);
 }
 
-.note-history-page .comparison-side.current .comparison-content {
-    background: var(--ac-surface-subtle);
-    border: 1px solid var(--ac-line-hairline);
+.note-history-page .diff-highlight-ins,
+.note-history-page .comparison-content ins[data-diff] {
+    background: var(--ac-diff-ins-bg);
+    color: var(--ac-diff-ins-ink);
+    border-radius: 4px;
+    padding: 1px 3px;
+    text-decoration: none !important;
+    font-weight: 500;
+}
+
+.note-history-page .diff-highlight-del,
+.note-history-page .comparison-content del[data-diff] {
+    background: var(--ac-diff-del-bg);
+    color: var(--ac-diff-del-ink);
+    border-radius: 4px;
+    padding: 1px 3px;
+    text-decoration: none !important;
+}
+
+.note-history-page .diff-highlight-block {
+    display: block;
+    padding: 4px 8px;
+}
+
+.note-history-page :is(li.diff-highlight-ins, li.diff-highlight-del) {
+    display: list-item;
+    padding: 1px 4px;
 }
 
 .note-history-page .added-content-preview {
@@ -1219,11 +1246,13 @@ body:has(.note-history-page),
 }
 
 @media (forced-colors: active) {
+    .note-history-page .diff-highlight-ins,
     .note-history-page .event-type-added,
     .note-history-page .tag-preview.added {
         outline: 1px solid Highlight;
     }
 
+    .note-history-page .diff-highlight-del,
     .note-history-page .event-type-removed,
     .note-history-page .event-type-denied,
     .note-history-page .tag-preview.removed {

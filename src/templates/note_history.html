@@ -214,14 +214,14 @@
               <ul class="events-list" role="list">
                 {% for event in group.events %}
                   {% if event.event_type != 'commit_approved_effect' and event.event_type != 'commit_denied_effect' %}
-                  <li class="event-item" data-event-type="{{ event.event_type }}" data-event-actor="{{ event.actor_username | default(value='Anonymous') }}">
+                  <li class="event-item" data-event-type="{{ event.event_type }}" data-event-actor="{{ event.actor_username | default(value='Anonymous', boolean=true) }}">
                     <div class="event-header">
                       <span class="version-badge">v{{ event.version }}</span>
 
                       {% if event.event_type == 'note_created' %}
                         <span class="event-type">{% if not group.commit_id %}Created note{% else %}Created{% endif %}</span>
                         <span class="event-actor">
-                          {% if not group.commit_id %}with {% endif %}{{ event.snapshot_field_count | default(value=0) }} fields
+                          {% if not group.commit_id %}with {% endif %}{{ event.snapshot_field_count | default(value=0, boolean=true) }} fields
                           {% if event.snapshot_tags and event.snapshot_tags|length > 0 %}
                             {% if not group.commit_id %}and {% endif %}{{ event.snapshot_tags|length }} tags
                           {% endif %}
@@ -283,12 +283,12 @@
                         {% if event.field_name %}
                           <div class="field-name-label">{{ event.field_name }}</div>
                         {% endif %}
-                        <div class="comparison-container" data-history-diff="{{ event.diff_html | default(value='') | escape_html }}">
+                        <div class="comparison-container" data-history-diff="{{ event.diff_html | default(value='', boolean=true) | escape_html }}">
                           <div class="comparison-side previous">
                             <div class="comparison-label">
                               {% if event.event_type == 'suggestion_field_added' %}Current Reviewed{% elif event.event_type == 'suggestion_field_reverted' %}Previous Suggestion{% else %}Before{% endif %}
                             </div>
-                            <div class="comparison-content note-content-display" data-diff-side="before" data-history-html="{{ event.old_human | default(value='') | escape_html }}"></div>
+                            <div class="comparison-content note-content-display" data-diff-side="before" data-history-html="{{ event.old_human | default(value='', boolean=true) | escape_html }}"></div>
                           </div>
                           <div class="comparison-divider" aria-hidden="true">
                             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -299,7 +299,7 @@
                             <div class="comparison-label">
                               {% if event.event_type == 'suggestion_field_reverted' %}Reverted To Reviewed{% else %}After{% endif %}
                             </div>
-                            <div class="comparison-content note-content-display" data-diff-side="after" data-history-html="{{ event.new_human | default(value='') | escape_html }}"></div>
+                            <div class="comparison-content note-content-display" data-diff-side="after" data-history-html="{{ event.new_human | default(value='', boolean=true) | escape_html }}"></div>
                           </div>
                         </div>
                       </div>
@@ -308,45 +308,45 @@
                         {% if event.field_name %}
                           <div class="field-name-label">{{ event.field_name }}</div>
                         {% endif %}
-                        <div class="added-content-preview note-content-display" data-history-html="{{ event.new_human | default(value='') | escape_html }}"></div>
+                        <div class="added-content-preview note-content-display" data-history-html="{{ event.new_human | default(value='', boolean=true) | escape_html }}"></div>
                       </div>
                     {% elif event.event_type == 'field_removed' %}
                       <div class="field-removed-display">
                         {% if event.field_name %}
                           <div class="field-name-label">{{ event.field_name }}</div>
                         {% endif %}
-                        <div class="removed-content-preview note-content-display" data-history-html="{{ event.old_human | default(value='') | escape_html }}"></div>
+                        <div class="removed-content-preview note-content-display" data-history-html="{{ event.old_human | default(value='', boolean=true) | escape_html }}"></div>
                       </div>
                     {% elif event.event_type == 'tag_added' %}
                       <div class="tag-added-display">
                         <div class="tag-preview added">
                           <span class="tag-diff-prefix" aria-hidden="true">+</span>
-                          <span>{{ event.new_human }}</span>
+                          <span>{{ event.new_human | default(value='', boolean=true) }}</span>
                         </div>
                       </div>
                     {% elif event.event_type == 'tag_removed' %}
                       <div class="tag-removed-display">
                         <div class="tag-preview removed">
                           <span class="tag-diff-prefix" aria-hidden="true">&minus;</span>
-                          <span>{{ event.new_human | default(value=event.old_human) }}</span>
+                          <span>{{ event.new_human | default(value=event.old_human, boolean=true) | default(value='', boolean=true) }}</span>
                         </div>
                       </div>
                     {% elif event.event_type == 'suggestion_tag_added' %}
                       <div class="tag-added-display">
                         <div class="tag-preview edited">
-                          <span>{{ event.new_human | default(value='Tag suggestion') }}</span>
+                          <span>{{ event.new_human | default(value='Tag suggestion', boolean=true) }}</span>
                         </div>
                       </div>
                     {% elif event.event_type == 'note_moved' %}
                       <div class="note-move-display">
                         <div class="move-comparison">
-                          <div class="move-from">{{ event.old_human | default(value='') }}</div>
+                          <div class="move-from">{{ event.old_human | default(value='', boolean=true) }}</div>
                           <div class="move-arrow" aria-hidden="true">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
                               <path d="M5 12h14M12 5l7 7-7 7"/>
                             </svg>
                           </div>
-                          <div class="move-to">{{ event.new_human | default(value='') }}</div>
+                          <div class="move-to">{{ event.new_human | default(value='', boolean=true) }}</div>
                         </div>
                       </div>
                     {% elif event.event_type == 'suggestion_denied' %}
@@ -359,12 +359,12 @@
                               <path d="M5 12h14M12 5l7 7-7 7"/>
                             </svg>
                           </div>
-                          <div class="move-to">{{ event.new_human | default(value='target deck') }}</div>
+                          <div class="move-to">{{ event.new_human | default(value='target deck', boolean=true) }}</div>
                         </div>
                       </div>
                       {% else %}
                       <div class="denied-tag-change">
-                        {{ event.old_human | default(value='Suggestion denied') }}
+                        {{ event.old_human | default(value='Suggestion denied', boolean=true) }}
                       </div>
                       {% endif %}
                     {% elif event.event_type == 'field_change_denied' %}
@@ -373,30 +373,30 @@
                           <div class="field-name-label">{{ event.field_name }}</div>
                         {% endif %}
                         {% if event.old_value and event.old_value.had_current %}
-                          <div class="comparison-container" data-history-diff="{{ event.diff_html | default(value='') | escape_html }}">
-                            <div class="comparison-side current">
-                              <div class="comparison-label">Current</div>
-                              <div class="comparison-content note-content-display" data-diff-side="before" data-history-html="{{ event.old_human | default(value='') | escape_html }}"></div>
+                          <div class="comparison-container" data-history-diff="{{ event.diff_html | default(value='', boolean=true) | escape_html }}">
+                            <div class="comparison-side previous">
+                              <div class="comparison-label">Previous</div>
+                              <div class="comparison-content note-content-display" data-diff-side="before" data-history-html="{{ event.old_human | default(value='', boolean=true) | escape_html }}"></div>
                             </div>
                             <div class="comparison-divider" aria-hidden="true">
                               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
                                 <path d="M5 12h14M12 5l7 7-7 7"/>
                               </svg>
                             </div>
-                            <div class="comparison-side denied">
+                            <div class="comparison-side updated">
                               <div class="comparison-label">Suggested</div>
-                              <div class="comparison-content note-content-display" data-diff-side="after" data-history-html="{{ event.new_human | default(value='') | escape_html }}"></div>
+                              <div class="comparison-content note-content-display" data-diff-side="after" data-history-html="{{ event.new_human | default(value='', boolean=true) | escape_html }}"></div>
                             </div>
                           </div>
                         {% else %}
                           <div class="new-field-denied">
-                            <div class="denied-content-preview note-content-display" data-history-html="{{ event.new_human | default(value='') | escape_html }}"></div>
+                            <div class="denied-content-preview note-content-display" data-history-html="{{ event.new_human | default(value='', boolean=true) | escape_html }}"></div>
                           </div>
                         {% endif %}
                       </div>
                     {% elif event.event_type == 'tag_change_denied' %}
                       <div class="denied-tag-change">
-                        {{ event.old_human | default(value='Tag change') }}
+                        {{ event.old_human | default(value='Tag change', boolean=true) }}
                       </div>
                     {% elif event.event_type == 'note_created' %}
                       <div class="snapshot-container">
@@ -410,7 +410,7 @@
                               {% for field in event.snapshot_fields %}
                                 <li class="snapshot-field">
                                   {% if field.name %}<div class="field-name-label">{{ field.name }}</div>{% endif %}
-                                  <div class="note-content-display" data-history-html="{{ field.content_html | default(value='') | escape_html }}"></div>
+                                  <div class="note-content-display" data-history-html="{{ field.content_html | default(value='', boolean=true) | escape_html }}"></div>
                                 </li>
                               {% endfor %}
                             </ol>
