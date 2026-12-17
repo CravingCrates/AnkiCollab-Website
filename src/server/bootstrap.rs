@@ -812,6 +812,8 @@ mod tests {
         assert!(rendered_maint.contains("Private Audit Log"));
         assert!(rendered_maint.contains("Internal note"));
         assert!(rendered_maint.contains("View full commit history"));
+        assert!(rendered_maint.contains("di-page-wide"));
+        assert!(rendered_maint.contains("di-col-actions"));
         assert!(!rendered_maint.contains("style=\""));
 
         let mut ch_ctx = tera::Context::new();

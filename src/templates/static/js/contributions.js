@@ -94,19 +94,85 @@
 
         var maintainerActivityEl = $('#maintainerActivityOverview');
         if (maintainerActivityEl.length) {
-            maintainerActivityEl.DataTable({
+            var maintainerTable = maintainerActivityEl.DataTable({
                 destroy: true,
                 pageLength: 25,
                 order: [],
+                autoWidth: false,
                 stripeClasses: []
             });
-            var hydrateMaintainerTable = function () {
-                if (window.HistoryRenderer && typeof window.HistoryRenderer.hydrateContainer === 'function') {
-                    window.HistoryRenderer.hydrateContainer(maintainerActivityEl[0]);
+            maintainerActivityEl.addClass('di-edits-enhanced');
+
+            var syncDisclosureState = function () {
+                var rows = maintainerActivityEl[0].querySelectorAll(
+                    'tbody > tr:not(.di-edit-child-row)'
+                );
+                for (var i = 0; i < rows.length; i++) {
+                    var tr = rows[i];
+                    var details = tr.querySelector('.di-edit-disclosure');
+                    var summary = details ? details.querySelector('summary') : null;
+                    if (!details || !summary) {
+                        continue;
+                    }
+                    var row = maintainerTable.row(tr);
+                    var isOpen = Boolean(row && row.child && row.child.isShown());
+                    tr.classList.toggle('is-edits-open', isOpen);
+                    if (isOpen) {
+                        details.setAttribute('data-child-open', 'true');
+                        summary.setAttribute('aria-expanded', 'true');
+                        var childNode = row.child();
+                        if (
+                            childNode &&
+                            childNode[0] &&
+                            window.HistoryRenderer &&
+                            typeof window.HistoryRenderer.hydrateContainer === 'function'
+                        ) {
+                            window.HistoryRenderer.hydrateContainer(childNode[0]);
+                        }
+                    } else {
+                        details.removeAttribute('data-child-open');
+                        summary.setAttribute('aria-expanded', 'false');
+                    }
                 }
             };
-            hydrateMaintainerTable();
-            maintainerActivityEl.on('draw.dt', hydrateMaintainerTable);
+
+            maintainerActivityEl.on('click', 'tbody .di-edit-disclosure > summary', function (event) {
+                event.preventDefault();
+                var summary = this;
+                var details = summary.parentElement;
+                var tr = summary.closest('tr');
+                if (!tr || !details) {
+                    return;
+                }
+                var row = maintainerTable.row(tr);
+                if (!row || !row.child) {
+                    return;
+                }
+                if (row.child.isShown()) {
+                    row.child.hide();
+                    tr.classList.remove('is-edits-open');
+                    details.removeAttribute('data-child-open');
+                    summary.setAttribute('aria-expanded', 'false');
+                    return;
+                }
+                var sourceList = details.querySelector('.di-edit-list');
+                if (!sourceList) {
+                    return;
+                }
+                var childWrap = document.createElement('div');
+                childWrap.className = 'di-edit-child-wrap';
+                childWrap.appendChild(sourceList.cloneNode(true));
+                row.child(childWrap, 'di-edit-child-row').show();
+                if (window.HistoryRenderer && typeof window.HistoryRenderer.hydrateContainer === 'function') {
+                    window.HistoryRenderer.hydrateContainer(childWrap);
+                }
+                tr.classList.add('is-edits-open');
+                details.setAttribute('data-child-open', 'true');
+                summary.setAttribute('aria-expanded', 'true');
+            });
+
+            syncDisclosureState();
+            maintainerActivityEl.on('draw.dt', syncDisclosureState);
         }
 
         if (typeof Chart === 'undefined') {
