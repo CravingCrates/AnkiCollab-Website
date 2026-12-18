@@ -606,24 +606,17 @@ pub async fn log_event(
     commit_id: Option<i32>,
     approved: Option<bool>,
 ) -> Return<i64> {
-    let row = tx
-        .query(
-            "UPDATE notes SET version = version + 1 WHERE id = $1 RETURNING version",
-            &[&note_id],
-        )
-        .await?;
-
-    if row.is_empty() {
-        return Err(NoteNotFound(NoteNotFoundContext::NoteLogEvent));
-    }
-    let new_version: i64 = row[0].get(0);
-
     let id_row = tx
         .query(
-            "INSERT INTO note_events (note_id, version, event_type, actor_user_id, commit_id, approved, old_value, new_value) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+            "WITH bumped AS (
+                UPDATE notes SET version = version + 1 WHERE id = $1 RETURNING version
+            )
+            INSERT INTO note_events (note_id, version, event_type, actor_user_id, commit_id, approved, old_value, new_value)
+            SELECT $1, bumped.version, $2, $3, $4, $5, $6, $7
+            FROM bumped
+            RETURNING id",
             &[
                 &note_id,
-                &new_version,
                 &event_type.as_str(),
                 &actor_user_id,
                 &commit_id,
