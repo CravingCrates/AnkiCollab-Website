@@ -413,7 +413,7 @@ pub async fn notes_by_commit(
                     f.content,
                     ROW_NUMBER() OVER (PARTITION BY f.note ORDER BY f.position) AS rn
                 FROM fields f
-                WHERE f.note IN (SELECT note FROM page_notes)
+                WHERE f.note IN (SELECT id FROM note_data WHERE delete_req)
             )
             SELECT
                 nf.note,
