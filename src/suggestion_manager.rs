@@ -2246,19 +2246,7 @@ pub async fn merge_by_commit(
         return Err(Unauthorized);
     }
 
-    let affected_tags = client
-        .query(
-            "
-        SELECT id FROM tags WHERE commit = $1 and reviewed = false
-    ",
-            &[&commit_id],
-        )
-        .await?
-        .into_iter()
-        .map(|row| row.get::<_, i64>("id"))
-        .collect::<Vec<i64>>();
-
-    // Map tag->note for deny path decisions
+    // Map tag->note for approve/deny decisions
     let tag_note_pairs = client
         .query(
             "SELECT id, note FROM tags WHERE commit = $1 AND reviewed = false",
@@ -2269,19 +2257,7 @@ pub async fn merge_by_commit(
         .map(|row| (row.get::<_, i64>(0), row.get::<_, i64>(1)))
         .collect::<Vec<(i64, i64)>>();
 
-    let affected_fields = client
-        .query(
-            "
-        SELECT id FROM fields WHERE commit = $1 and reviewed = false
-    ",
-            &[&commit_id],
-        )
-        .await?
-        .into_iter()
-        .map(|row| row.get::<_, i64>("id"))
-        .collect::<Vec<i64>>();
-
-    // Map field->note for deny path decisions
+    // Map field->note for approve/deny decisions
     let field_note_pairs = client
         .query(
             "SELECT id, note FROM fields WHERE commit = $1 AND reviewed = false",
@@ -2353,7 +2329,7 @@ pub async fn merge_by_commit(
 
     // The query is very similar to the one /reviews uses
     let next_review_query = r"
-        WITH RECURSIVE accessible AS (
+        WITH RECURSIVE accessible AS MATERIALIZED (
             SELECT id FROM decks WHERE id IN (
                 SELECT deck FROM maintainers WHERE user_id = $1
                 UNION
@@ -2365,38 +2341,31 @@ pub async fn merge_by_commit(
             INNER JOIN accessible a ON d.parent = a.id
         ),
         unreviewed_changes AS (
-            SELECT commit_id, rationale, timestamp, deck
+            SELECT c.commit_id, c.timestamp
             FROM commits c
-            WHERE EXISTS (
-                SELECT 1 FROM fields f
-                WHERE f.reviewed = false AND f.commit = c.commit_id
-            )
-            UNION
-            SELECT commit_id, rationale, timestamp, deck
-            FROM commits c
-            WHERE EXISTS (
-                SELECT 1 FROM tags t
-                WHERE t.reviewed = false AND t.commit = c.commit_id
-            )
-            UNION
-            SELECT commit_id, rationale, timestamp, deck
-            FROM commits c
-            WHERE EXISTS (
-                SELECT 1 FROM card_deletion_suggestions cds
-                WHERE cds.commit = c.commit_id
-            )
-            UNION
-            SELECT commit_id, rationale, timestamp, deck
-            FROM commits c
-            WHERE EXISTS (
-                SELECT 1 FROM note_move_suggestions nms
-                WHERE nms.commit = c.commit_id
-            )
+            WHERE c.deck IN (SELECT id FROM accessible)
+              AND (
+                  EXISTS (
+                      SELECT 1 FROM fields f
+                      WHERE f.reviewed = false AND f.commit = c.commit_id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM tags t
+                      WHERE t.reviewed = false AND t.commit = c.commit_id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM card_deletion_suggestions cds
+                      WHERE cds.commit = c.commit_id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM note_move_suggestions nms
+                      WHERE nms.commit = c.commit_id
+                  )
+              )
         ),
         indexed_unreviewed AS (
             SELECT commit_id, ROW_NUMBER() OVER (ORDER BY timestamp) AS row_num
             FROM unreviewed_changes
-            WHERE deck IN (SELECT id FROM accessible)
         )
         SELECT commit_id
         FROM indexed_unreviewed
@@ -2434,14 +2403,9 @@ pub async fn merge_by_commit(
     let tx = client.transaction().await?;
     let tx_res: Return<()> = async {
         if approve {
-            for tag in &affected_tags {
-                let note_for_tag = tag_note_pairs
-                    .iter()
-                    .find(|(tid, _)| tid == tag)
-                    .map(|(_, n)| *n);
-
+            for &(tag, note_for_tag) in &tag_note_pairs {
                 if let Err(err) =
-                    approve_tag_change_with_commit(&tx, *tag, false, Some(commit_id), user.id())
+                    approve_tag_change_with_commit(&tx, tag, false, Some(commit_id), user.id())
                         .await
                 {
                     // Note: Only use sentry::with_scope, not error!() macro,
@@ -2451,12 +2415,8 @@ pub async fn merge_by_commit(
                             scope.set_tag("component", "suggestion_manager");
                             scope.set_tag("operation", "merge_by_commit_approve_tag");
                             scope.set_extra("commit_id", commit_id.into());
-                            scope.set_extra("tag_id", (*tag).into());
-                            scope.set_extra(
-                                "note_id",
-                                note_for_tag
-                                    .map_or_else(|| "unknown".into(), std::convert::Into::into),
-                            );
+                            scope.set_extra("tag_id", tag.into());
+                            scope.set_extra("note_id", note_for_tag.into());
                             scope.set_extra("user_id", user.id().into());
                         },
                         || {
@@ -2469,8 +2429,8 @@ pub async fn merge_by_commit(
                     return Err(err);
                 }
             }
-            for field in &affected_fields {
-                approve_field_change_with_commit(&tx, *field, false, Some(commit_id), user.id())
+            for &(field, _) in &field_note_pairs {
+                approve_field_change_with_commit(&tx, field, false, Some(commit_id), user.id())
                     .await?;
             }
             for note in &deleted_notes {
