@@ -1004,36 +1004,51 @@ pub async fn approve_tag_change_with_commit(
 
     // Propagation for base note changes (both additions and removals) to subscribers
     if !is_subscriber {
-        // Check if this note has subscribers
-        let subs = tx.query(
-            "SELECT subscriber_note_id, removed_base_tags FROM note_inheritance WHERE base_note_id = $1",
-            &[&note_id]
-        ).await?;
-        if !subs.is_empty() {
-            if action {
-                // base tag addition
+        if action {
+            // base tag addition
+            let subs = tx
+                .query(
+                    "SELECT subscriber_note_id, removed_base_tags FROM note_inheritance WHERE base_note_id = $1",
+                    &[&note_id],
+                )
+                .await?;
+            if !subs.is_empty() {
+                let mut non_hiding_subs: Vec<i64> = Vec::new();
                 for r in &subs {
                     let sid: i64 = r.get(0);
                     let rb: Vec<String> = r.get(1);
                     // If subscriber is not hiding this tag, remove duplicate local copies
                     if !rb.iter().any(|t| t == &content) {
-                        tx.execute(
-                            "DELETE FROM tags WHERE note = $1 AND content = $2 AND reviewed = true AND action = true",
-                            &[&sid, &content]
-                        ).await?;
+                        non_hiding_subs.push(sid);
                     }
-                    bump.push(sid);
+                    if update_timestamp {
+                        bump.push(sid);
+                    }
                 }
-            } else {
-                // base tag removal
-                // Clean removed_base_tags arrays and bump timestamps
-                tx.execute(
-                    "UPDATE note_inheritance SET removed_base_tags = array_remove(removed_base_tags, $2) WHERE base_note_id = $1 AND $2 = ANY(removed_base_tags)",
-                    &[&note_id, &content]
-                ).await?;
+                if !non_hiding_subs.is_empty() {
+                    tx.execute(
+                        "DELETE FROM tags WHERE note = ANY($1) AND content = $2 AND reviewed = true AND action = true",
+                        &[&non_hiding_subs, &content],
+                    )
+                    .await?;
+                }
+            }
+        } else {
+            // base tag removal: clean removed_base_tags arrays directly
+            tx.execute(
+                "UPDATE note_inheritance SET removed_base_tags = array_remove(removed_base_tags, $2) WHERE base_note_id = $1 AND $2 = ANY(removed_base_tags)",
+                &[&note_id, &content],
+            )
+            .await?;
+            if update_timestamp {
+                let subs = tx
+                    .query(
+                        "SELECT subscriber_note_id FROM note_inheritance WHERE base_note_id = $1",
+                        &[&note_id],
+                    )
+                    .await?;
                 for r in &subs {
-                    let sid: i64 = r.get(0);
-                    bump.push(sid);
+                    bump.push(r.get(0));
                 }
             }
         }
@@ -1776,21 +1791,19 @@ pub async fn approve_field_change_with_commit(
         .await?;
     }
 
-    // Timestamp bumps (note + subscribers) collected then updated in bulk
-    let mut bump: Vec<i64> = Vec::new();
+    // Timestamp bumps (note + subscribers) collected then updated in bulk.
+    // Bulk callers (update_timestamp = false) bump all affected notes + subscribers once at tx end.
     if update_timestamp {
-        bump.push(note_id);
-    }
-    let subs = tx
-        .query(
-            "SELECT subscriber_note_id FROM note_inheritance WHERE base_note_id = $1",
-            &[&note_id],
-        )
-        .await?;
-    for r in subs {
-        bump.push(r.get(0));
-    }
-    if !bump.is_empty() {
+        let mut bump: Vec<i64> = vec![note_id];
+        let subs = tx
+            .query(
+                "SELECT subscriber_note_id FROM note_inheritance WHERE base_note_id = $1",
+                &[&note_id],
+            )
+            .await?;
+        for r in subs {
+            bump.push(r.get(0));
+        }
         let _ = update_notes_timestamps(tx, &bump).await;
     }
 
