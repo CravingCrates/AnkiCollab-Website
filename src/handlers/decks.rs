@@ -453,17 +453,41 @@ pub(crate) async fn manage_decks(
     let stmt = client
         .prepare(
             "
-        SELECT 
-            id, 
-            name, 
-            description, 
-            human_hash, 
-            owner, 
-            TO_CHAR(last_update, 'MM/DD/YYYY') AS last_update,
-            (SELECT COUNT(*) FROM subscriptions WHERE deck_id = decks.id) AS subs,
-            stats_enabled
-        FROM decks 
-        WHERE parent IS NULL and owner = $1 and deleted_at IS NULL
+        WITH RECURSIVE owned_roots AS (
+            SELECT id, name, description, human_hash, owner, last_update, stats_enabled
+            FROM decks
+            WHERE parent IS NULL AND owner = $1 AND deleted_at IS NULL
+        ),
+        deck_tree AS (
+            SELECT id AS root_id, id AS deck_id FROM owned_roots
+            UNION ALL
+            SELECT dt.root_id, d.id FROM deck_tree dt JOIN decks d ON d.parent = dt.deck_id
+        ),
+        note_counts AS (
+            SELECT dt.root_id, COUNT(n.id)::bigint AS note_count
+            FROM deck_tree dt
+            LEFT JOIN notes n ON n.deck = dt.deck_id AND n.deleted = false
+            GROUP BY dt.root_id
+        ),
+        sub_counts AS (
+            SELECT deck_id, COUNT(*)::bigint AS subs
+            FROM subscriptions
+            WHERE deck_id IN (SELECT id FROM owned_roots)
+            GROUP BY deck_id
+        )
+        SELECT
+            r.id,
+            r.name,
+            r.description,
+            r.human_hash,
+            r.owner,
+            TO_CHAR(r.last_update, 'MM/DD/YYYY') AS last_update,
+            COALESCE(sc.subs, 0) AS subs,
+            r.stats_enabled,
+            COALESCE(nc.note_count, 0) AS note_count
+        FROM owned_roots r
+        LEFT JOIN sub_counts sc ON sc.deck_id = r.id
+        LEFT JOIN note_counts nc ON nc.root_id = r.id
     ",
         )
         .await?;
@@ -471,17 +495,10 @@ pub(crate) async fn manage_decks(
     let mut context = tera::Context::new();
 
     let rows = client.query(&stmt, &[&user.id()]).await?;
-    drop(client);
 
     for row in rows {
         let deck_id: i64 = row.get(0);
-        let note_count = match note_manager::get_notes_count_in_deck(&appstate, deck_id).await {
-            Ok(count) => count.to_string(),
-            Err(err) => {
-                tracing::warn!(error = %err, deck_id, "Failed to get note count for deck overview");
-                return Err(Error::DatabaseConnection);
-            }
-        };
+        let note_count: i64 = row.get(8);
         decks.push(DeckOverview {
             owner: row.get(4),
             id: deck_id,
@@ -489,20 +506,22 @@ pub(crate) async fn manage_decks(
             desc: cleanser::clean(row.get::<_, Option<String>>(2).as_deref().unwrap_or("")),
             hash: row.get(3),
             last_update: row.get(5),
-            notes: note_count,
+            notes: note_count.to_string(),
             children: vec![],
             subscriptions: row.get(6),
             stats_enabled: row.get(7),
         });
     }
 
-    let notetypes = match notetype_manager::get_notetype_overview(&appstate, &user).await {
+    let notetypes = match notetype_manager::get_notetype_overview_with_client(&*client, &user).await
+    {
         Ok(cl) => cl,
         Err(error) => {
             tracing::warn!(error = %error, "Failed to get notetype overview");
             return Ok(Html("Error managing your decks.".to_string()));
         }
     };
+    drop(client);
 
     context.insert("decks", &decks);
     context.insert("user", &user);

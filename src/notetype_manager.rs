@@ -212,12 +212,10 @@ pub async fn update_notetype(
     Ok(())
 }
 
-pub async fn get_notetype_overview(
-    db_state: &database::AppState,
+pub async fn get_notetype_overview_with_client(
+    client: &impl tokio_postgres::GenericClient,
     user: &User,
 ) -> Result<Vec<NotetypeOverview>, Box<dyn std::error::Error>> {
-    let client = database::client(db_state).await?;
-
     let query = client
         .prepare(
             "
@@ -242,6 +240,14 @@ pub async fn get_notetype_overview(
         .collect::<Vec<_>>();
 
     Ok(rows)
+}
+
+pub async fn get_notetype_overview(
+    db_state: &database::AppState,
+    user: &User,
+) -> Result<Vec<NotetypeOverview>, Box<dyn std::error::Error>> {
+    let client = database::client(db_state).await?;
+    get_notetype_overview_with_client(&*client, user).await
 }
 
 #[cfg(test)]
