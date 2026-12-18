@@ -141,12 +141,8 @@ impl Auth {
         // Validate password strength
         Self::validate_password(&creds.password)?;
 
-        // Hash password
-        let argon2 = Argon2::default();
-        let password_hash = argon2
-            .hash_password(creds.password.as_bytes())
-            .map_err(|e| AuthError::PasswordHash(e.to_string()))?
-            .to_string();
+        // Hash password off the async runtime worker thread
+        let password_hash = hash_password_blocking(creds.password).await?;
 
         let row = self
             .db
@@ -201,15 +197,8 @@ impl Auth {
         let user_id: i32 = row.get(0);
         let password_hash: String = row.get(1);
 
-        // Verify password
-        let parsed_hash = PasswordHash::new(&password_hash)
-            .map_err(|e| AuthError::PasswordHash(e.to_string()))?;
-        if argon2::Argon2::default()
-            .verify_password(creds.password.as_bytes(), &parsed_hash)
-            .is_err()
-        {
-            return Err(AuthError::InvalidCredentials);
-        }
+        // Verify password off the async runtime worker thread
+        verify_password_blocking(creds.password, password_hash).await?;
 
         self.complete_login(user_id, ip, creds.cookie.unwrap_or_default() == "on")
             .await
@@ -425,12 +414,7 @@ impl Auth {
             .ok_or(AuthError::UserNotFound)?;
 
         let password_hash: String = row.get(0);
-        let parsed_hash = PasswordHash::new(&password_hash)
-            .map_err(|e| AuthError::PasswordHash(e.to_string()))?;
-
-        argon2::Argon2::default()
-            .verify_password(password.as_bytes(), &parsed_hash)
-            .map_err(|_| AuthError::InvalidCredentials)
+        verify_password_blocking(password.to_owned(), password_hash).await
     }
 
     pub async fn change_password(
@@ -445,12 +429,8 @@ impl Auth {
         // Validate new password strength
         Self::validate_password(new_password)?;
 
-        // Hash new password
-        let argon2 = Argon2::default();
-        let new_password_hash = argon2
-            .hash_password(new_password.as_bytes())
-            .map_err(|e| AuthError::PasswordHash(e.to_string()))?
-            .to_string();
+        // Hash new password off the async runtime worker thread
+        let new_password_hash = hash_password_blocking(new_password.to_owned()).await?;
 
         // Update password in database
         self.db
@@ -598,6 +578,32 @@ pub async fn notify_offsite_deletion(webhook_url: &str, hashed_id: String) {
     }
 }
 
+async fn hash_password_blocking(password: String) -> Result<String, AuthError> {
+    tokio::task::spawn_blocking(move || {
+        Argon2::default()
+            .hash_password(password.as_bytes())
+            .map(|h| h.to_string())
+            .map_err(|e| AuthError::PasswordHash(e.to_string()))
+    })
+    .await
+    .map_err(|_| AuthError::InternalError)?
+}
+
+async fn verify_password_blocking(
+    password: String,
+    password_hash: String,
+) -> Result<(), AuthError> {
+    tokio::task::spawn_blocking(move || {
+        let parsed_hash = PasswordHash::new(&password_hash)
+            .map_err(|e| AuthError::PasswordHash(e.to_string()))?;
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed_hash)
+            .map_err(|_| AuthError::InvalidCredentials)
+    })
+    .await
+    .map_err(|_| AuthError::InternalError)?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -687,5 +693,25 @@ mod tests {
     fn jwt_empty_secret_is_rejected() {
         assert!(EncodingKey::from_secret(b"").is_err());
         assert!(DecodingKey::from_secret(b"").is_err());
+    }
+
+    #[tokio::test]
+    async fn password_hash_and_verify_blocking_round_trip() {
+        let hash = super::hash_password_blocking("correct-horse-battery".to_string())
+            .await
+            .expect("hashing succeeds");
+        assert!(
+            super::verify_password_blocking("correct-horse-battery".to_string(), hash.clone())
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            super::verify_password_blocking("wrong-password".to_string(), hash).await,
+            Err(super::AuthError::InvalidCredentials)
+        ));
+        assert!(matches!(
+            super::verify_password_blocking("any".to_string(), "not-a-phc-hash".to_string()).await,
+            Err(super::AuthError::PasswordHash(_))
+        ));
     }
 }
