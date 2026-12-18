@@ -287,11 +287,17 @@ fn is_safe_color_value(value: &str) -> bool {
 fn sanitize_style(style: &str) -> String {
     // FIX: HTML entities like &quot; contain semicolons, which breaks the split(';') below.
     // We safely replace quote entities with single quotes (valid in CSS) so properties aren't shattered.
-    let normalized_style = style
-        .replace("&quot;", "'")
-        .replace("&#39;", "'")
-        .replace("&#34;", "'")
-        .replace("&apos;", "'");
+    let normalized_style: std::borrow::Cow<'_, str> = if style.contains('&') {
+        std::borrow::Cow::Owned(
+            style
+                .replace("&quot;", "'")
+                .replace("&#39;", "'")
+                .replace("&#34;", "'")
+                .replace("&apos;", "'"),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(style)
+    };
 
     normalized_style
         .split(';')
@@ -599,8 +605,7 @@ fn base_builder() -> Builder<'static> {
 
         // Keep the existing kbd special-case for cards_ct_click.
         if tag == "kbd" && (attr == "onclick" || attr == "ondblclick") {
-            let re = Regex::new(r"^cards_ct_click\('\d+'\)$").unwrap();
-            if re.is_match(value) {
+            if KBD_CLICK_REGEX.is_match(value) {
                 Some(value.into())
             } else {
                 None
@@ -612,6 +617,10 @@ fn base_builder() -> Builder<'static> {
     });
     builder
 }
+
+static KBD_CLICK_REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"^cards_ct_click\('\d+'\)$").expect("valid kbd click regex")
+});
 
 static CLEANSER: std::sync::LazyLock<Builder<'static>> = std::sync::LazyLock::new(base_builder);
 
@@ -645,22 +654,36 @@ fn clean_with_builder(src: &str, builder: &Builder<'static>, keep_styles: bool) 
     }
 
     // Strip pre-existing pitch accent placeholder markers to prevent forgery
-    let mut sanitized_src = src.to_string();
-    while PITCH_ACCENT_PLACEHOLDER_REGEX.is_match(&sanitized_src) {
-        sanitized_src = PITCH_ACCENT_PLACEHOLDER_REGEX
-            .replace_all(&sanitized_src, "")
-            .to_string();
-    }
+    let sanitized_src: std::borrow::Cow<'_, str> = if PITCH_ACCENT_PLACEHOLDER_REGEX.is_match(src) {
+        let mut owned = src.to_string();
+        while PITCH_ACCENT_PLACEHOLDER_REGEX.is_match(&owned) {
+            owned = PITCH_ACCENT_PLACEHOLDER_REGEX
+                .replace_all(&owned, "")
+                .into_owned();
+        }
+        std::borrow::Cow::Owned(owned)
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    };
 
     // Extract pitch accent comments before cleaning
-    let pitch_accent_comments = extract_pitch_accent_comments(&sanitized_src);
+    let pitch_accent_comments = if sanitized_src.contains("<!--") {
+        extract_pitch_accent_comments(&sanitized_src)
+    } else {
+        Vec::new()
+    };
 
     // Replace comments with placeholders before cleaning
-    let mut html_with_placeholders = sanitized_src;
-    for (i, comment) in pitch_accent_comments.iter().enumerate() {
-        let placeholder = format!("__PITCH_ACCENT_COMMENT_{i}__");
-        html_with_placeholders = html_with_placeholders.replace(comment, &placeholder);
-    }
+    let html_with_placeholders: std::borrow::Cow<'_, str> = if pitch_accent_comments.is_empty() {
+        sanitized_src
+    } else {
+        let mut owned = sanitized_src.into_owned();
+        for (i, comment) in pitch_accent_comments.iter().enumerate() {
+            let placeholder = format!("__PITCH_ACCENT_COMMENT_{i}__");
+            owned = owned.replace(comment, &placeholder);
+        }
+        std::borrow::Cow::Owned(owned)
+    };
 
     let sanitized_html = builder.clean(&html_with_placeholders).to_string();
 
@@ -674,6 +697,10 @@ fn clean_with_builder(src: &str, builder: &Builder<'static>, keep_styles: bool) 
     } else {
         sanitized_html
     };
+
+    if pitch_accent_comments.is_empty() {
+        return style_sanitized;
+    }
 
     // Restore pitch accent comments
     restore_pitch_accent_comments(&style_sanitized, &pitch_accent_comments)
@@ -982,5 +1009,24 @@ body { color: red; }
             ""
         );
         assert_eq!(sanitize_style_input("   \n  "), "");
+    }
+
+    #[test]
+    fn kbd_click_and_style_fast_paths_preserve_semantics() {
+        let allowed = r#"<kbd ondblclick="cards_ct_click('123')">k</kbd>"#;
+        assert_eq!(clean(allowed), allowed);
+
+        let disallowed = r#"<kbd ondblclick="alert(1)">k</kbd>"#;
+        assert_eq!(clean(disallowed), "<kbd>k</kbd>");
+
+        let plain_style = r#"<span style="color: red; font-weight: bold">x</span>"#;
+        assert_eq!(
+            clean(plain_style),
+            r#"<span style="color: red;font-weight: bold;">x</span>"#
+        );
+
+        let entity_style = sanitize_style("font-family: &quot;Noto Sans&quot;; color: red");
+        assert!(entity_style.contains("color: red"));
+        assert!(entity_style.contains("font-family: 'Noto Sans'"));
     }
 }
