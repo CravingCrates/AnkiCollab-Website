@@ -2,7 +2,7 @@ use crate::{database, AppState};
 use bb8_postgres::bb8::PooledConnection;
 use bb8_postgres::PostgresConnectionManager;
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tokio_postgres::Error as PgError;
 
 use crate::media_tokens::DownloadTokenParams;
@@ -25,6 +25,20 @@ static UNDERSCORED_REFERENCES: std::sync::LazyLock<Regex> = std::sync::LazyLock:
     Regex::new(r#"(?x)\[sound:(_[^]]+)\]|"(_[^"]+)"|'(_[^']+)'|\b(?:src|data)=(_[^ >]+)"#)
         .expect("invalid UNDERSCORED_REFERENCES regex")
 });
+
+static SOUND_REGEX: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"\[sound:(.*?)\]").expect("valid sound regex"));
+static IMG_REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r#"<img[^>]*src=["']([^"']*)["'][^>]*>"#).expect("valid img regex")
+});
+static CSS_REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r#"url\(["']?([^"')]+)["']?\)"#).expect("valid css url regex")
+});
+static SRC_REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:src|xlink:href)=["']([^"']+)["']"#).expect("valid src regex")
+});
+static LATEX_REGEX: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"latex-image-\w+\.png").expect("valid latex regex"));
 
 /// Validate candidate filename against notetype static media rules.
 /// Must start with '_', length 4..=255, no path traversal or trailing dot/space,
@@ -165,12 +179,12 @@ pub async fn update_media_references_for_notetype_tx(
         .map(|row| row.get::<_, String>(0))
         .collect();
 
-    let to_remove: HashSet<_> = existing_refs.difference(&current_refs).collect();
+    let to_remove: Vec<&String> = existing_refs.difference(&current_refs).collect();
 
-    for filename in to_remove {
+    if !to_remove.is_empty() {
         tx.execute(
-            "DELETE FROM notetype_media_references WHERE notetype_id = $1 AND file_name = $2",
-            &[&notetype_id, filename],
+            "DELETE FROM notetype_media_references WHERE notetype_id = $1 AND file_name = ANY($2)",
+            &[&notetype_id, &to_remove],
         )
         .await?;
     }
@@ -184,16 +198,14 @@ pub fn extract_media_references(field_content: &str) -> HashSet<String> {
     let mut references = HashSet::new();
 
     // Sound references [sound:filename.mp3]
-    let sound_regex = Regex::new(r"\[sound:(.*?)\]").unwrap();
-    for cap in sound_regex.captures_iter(field_content) {
+    for cap in SOUND_REGEX.captures_iter(field_content) {
         if let Some(filename) = cap.get(1) {
             references.insert(filename.as_str().to_string());
         }
     }
 
     // HTML img src
-    let img_regex = Regex::new(r#"<img[^>]*src=["']([^"']*)["'][^>]*>"#).unwrap();
-    for cap in img_regex.captures_iter(field_content) {
+    for cap in IMG_REGEX.captures_iter(field_content) {
         if let Some(filename) = cap.get(1) {
             let src = filename.as_str();
             // Only consider local media files (not URLs)
@@ -207,8 +219,7 @@ pub fn extract_media_references(field_content: &str) -> HashSet<String> {
     }
 
     // CSS url() references
-    let css_regex = Regex::new(r#"url\(["']?([^"')]+)["']?\)"#).unwrap();
-    for cap in css_regex.captures_iter(field_content) {
+    for cap in CSS_REGEX.captures_iter(field_content) {
         if let Some(filename) = cap.get(1) {
             let src = filename.as_str();
             if !src.starts_with("http://")
@@ -221,8 +232,7 @@ pub fn extract_media_references(field_content: &str) -> HashSet<String> {
     }
 
     // Other HTML elements with src attribute
-    let src_regex = Regex::new(r#"(?i)(?:src|xlink:href)=["']([^"']+)["']"#).unwrap();
-    for cap in src_regex.captures_iter(field_content) {
+    for cap in SRC_REGEX.captures_iter(field_content) {
         if let Some(filename) = cap.get(1) {
             let src = filename.as_str();
             if !src.starts_with("http://")
@@ -235,18 +245,45 @@ pub fn extract_media_references(field_content: &str) -> HashSet<String> {
     }
 
     // LaTeX image references
-    let latex_regex = Regex::new(r"latex-image-\w+\.png").unwrap();
-    for cap in latex_regex.captures_iter(field_content) {
-        references.insert(cap.get(0).unwrap().as_str().to_string());
+    for cap in LATEX_REGEX.captures_iter(field_content) {
+        if let Some(matched) = cap.get(0) {
+            references.insert(matched.as_str().to_string());
+        }
     }
 
     references
 }
 
+fn compute_stale_media_refs(
+    existing: &HashMap<i64, HashSet<String>>,
+    note_fields: &HashMap<i64, Vec<String>>,
+) -> (Vec<i64>, Vec<String>) {
+    let mut del_note_ids = Vec::new();
+    let mut del_file_names = Vec::new();
+
+    for (&note_id, existing_refs) in existing {
+        let mut current_refs = HashSet::new();
+        if let Some(fields) = note_fields.get(&note_id) {
+            for field in fields {
+                current_refs.extend(extract_media_references(field));
+            }
+        }
+        for stale in existing_refs.difference(&current_refs) {
+            del_note_ids.push(note_id);
+            del_file_names.push(stale.clone());
+        }
+    }
+
+    (del_note_ids, del_file_names)
+}
+
 /// Get all fields of a note
 pub async fn get_note_fields(client: &SharedConn, note_id: i64) -> Result<Vec<String>, PgError> {
     let rows = client
-        .query("SELECT content FROM fields WHERE note = $1", &[&note_id])
+        .query(
+            "SELECT content FROM fields WHERE note = $1 AND content IS NOT NULL",
+            &[&note_id],
+        )
         .await?;
 
     let fields = rows.iter().map(|row| row.get::<_, String>(0)).collect();
@@ -276,6 +313,12 @@ pub async fn update_media_references_for_note(
     client: &mut SharedConn,
     note_id: i64,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Only stale references are ever removed here; skip reading fields when none exist.
+    let existing_refs = get_existing_references(client, note_id).await?;
+    if existing_refs.is_empty() {
+        return Ok(());
+    }
+
     // Get all field content for the note
     let fields = get_note_fields(client, note_id).await?;
 
@@ -286,29 +329,19 @@ pub async fn update_media_references_for_note(
         all_references.extend(refs);
     }
 
-    // Get existing references
-    let existing_refs = get_existing_references(client, note_id).await?;
+    let to_remove: Vec<String> = existing_refs.difference(&all_references).cloned().collect();
 
-    // Calculate differences
-    let to_add: HashSet<_> = all_references.difference(&existing_refs).cloned().collect();
-    let to_remove: HashSet<_> = existing_refs.difference(&all_references).cloned().collect();
-
-    if to_add.is_empty() && to_remove.is_empty() {
+    if to_remove.is_empty() {
         return Ok(());
     }
-    let tx = client.transaction().await?;
 
-    // Remove old references
-    for filename in &to_remove {
-        tx.execute(
-            "DELETE FROM media_references 
-            WHERE note_id = $1 AND file_name = $2",
-            &[&note_id, &filename],
+    // Remove old references in a single atomic statement
+    client
+        .execute(
+            "DELETE FROM media_references WHERE note_id = $1 AND file_name = ANY($2)",
+            &[&note_id, &to_remove],
         )
         .await?;
-    }
-
-    tx.commit().await?;
 
     Ok(())
 }
@@ -370,13 +403,13 @@ pub async fn cleanup_media_for_denied_note(
 /// Update media references for all notes affected by a commit
 pub async fn update_media_references_for_commit(
     state: &AppState,
-    affected_notes: &Vec<i64>,
+    affected_notes: &[i64],
 ) -> Result<(), Box<dyn std::error::Error>> {
     if affected_notes.is_empty() {
         return Ok(());
     }
 
-    let mut client: SharedConn = match state.db_pool.get_owned().await {
+    let client: SharedConn = match state.db_pool.get_owned().await {
         Ok(pool) => pool,
         Err(err) => {
             tracing::error!(error = %err, "Failed to get database pool for commit media references");
@@ -384,9 +417,54 @@ pub async fn update_media_references_for_commit(
         }
     };
 
-    for note_id in affected_notes {
-        // Slightly less optimal, bc we could theoretically skip notes that only had their tags affected, but oh well
-        update_media_references_for_note(&mut client, *note_id).await?;
+    // Fetch existing references first; notes without any existing media_references can never
+    // have stale references removed, so we avoid scanning fields for them.
+    let existing_rows = client
+        .query(
+            "SELECT note_id, file_name FROM media_references WHERE note_id = ANY($1)",
+            &[&affected_notes],
+        )
+        .await?;
+
+    if existing_rows.is_empty() {
+        return Ok(());
+    }
+
+    let mut existing_by_note: HashMap<i64, HashSet<String>> = HashMap::new();
+    for row in existing_rows {
+        let note_id: i64 = row.get(0);
+        let file_name: String = row.get(1);
+        existing_by_note
+            .entry(note_id)
+            .or_default()
+            .insert(file_name);
+    }
+
+    let notes_with_refs: Vec<i64> = existing_by_note.keys().copied().collect();
+    let field_rows = client
+        .query(
+            "SELECT note, content FROM fields WHERE note = ANY($1) AND content IS NOT NULL",
+            &[&notes_with_refs],
+        )
+        .await?;
+
+    let mut note_fields: HashMap<i64, Vec<String>> = HashMap::with_capacity(notes_with_refs.len());
+    for row in field_rows {
+        let note_id: i64 = row.get(0);
+        let content: String = row.get(1);
+        note_fields.entry(note_id).or_default().push(content);
+    }
+
+    let (del_note_ids, del_file_names) = compute_stale_media_refs(&existing_by_note, &note_fields);
+    if !del_note_ids.is_empty() {
+        client
+            .execute(
+                "DELETE FROM media_references mr
+                 USING UNNEST($1::bigint[], $2::text[]) AS t(note_id, file_name)
+                 WHERE mr.note_id = t.note_id AND mr.file_name = t.file_name",
+                &[&del_note_ids, &del_file_names],
+            )
+            .await?;
     }
 
     Ok(())
@@ -662,5 +740,53 @@ mod tests {
         ]);
 
         assert_eq!(refs, expected);
+    }
+
+    #[test]
+    fn test_extract_media_references_all_patterns() {
+        let html = r#"
+            [sound:audio.mp3]
+            <img src="pic.jpg">
+            <img src="https://example.com/remote.png">
+            <img src="data:image/png;base64,AAA">
+            <div style="background: url('bg.webp')"></div>
+            <video src="clip.mp4"></video>
+            <use xlink:href="icon.svg"></use>
+            latex-image-abc123.png
+        "#;
+        let refs = extract_media_references(html);
+        let expected = HashSet::from([
+            "audio.mp3".to_string(),
+            "pic.jpg".to_string(),
+            "bg.webp".to_string(),
+            "clip.mp4".to_string(),
+            "icon.svg".to_string(),
+            "latex-image-abc123.png".to_string(),
+        ]);
+        assert_eq!(refs, expected);
+    }
+
+    #[test]
+    fn test_compute_stale_media_refs() {
+        let existing = HashMap::from([
+            (
+                1_i64,
+                HashSet::from(["keep.png".to_string(), "drop.mp3".to_string()]),
+            ),
+            (2_i64, HashSet::from(["orphan.jpg".to_string()])),
+        ]);
+        let note_fields = HashMap::from([(1_i64, vec![r#"<img src="keep.png">"#.to_string()])]);
+
+        let (ids, names) = compute_stale_media_refs(&existing, &note_fields);
+        let pairs: HashSet<(i64, String)> = ids.into_iter().zip(names).collect();
+        let expected = HashSet::from([
+            (1_i64, "drop.mp3".to_string()),
+            (2_i64, "orphan.jpg".to_string()),
+        ]);
+        assert_eq!(pairs, expected);
+
+        let (empty_ids, empty_names) = compute_stale_media_refs(&HashMap::new(), &note_fields);
+        assert_eq!(empty_ids, Vec::<i64>::new());
+        assert_eq!(empty_names, Vec::<String>::new());
     }
 }
